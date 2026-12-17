@@ -214,9 +214,18 @@ def run_candidate(name: str, cand: str):
                              f"{proj['roots']['pi_env']}/{cand}.env")
         stage_txt = highest_stage_txt(workspace, c)
         cmd = proj["exec_command"].replace("%stage_txt%", stage_txt.replace('"', "'"))
+        # Env and Pi profile mounted at container start, right places:
+        # profile models.json -> /pi/agent/models.json (PI_CODING_AGENT_DIR),
+        # candidate env file -> /pi-env/.env, both read-only.
+        profile = c.get("pi_profile") or cand
+        models = guard_mount(proj, f"/home/ubuntu/data/pi-profiles/{profile}/models.json") \
+            if False else f"/home/ubuntu/data/pi-profiles/{profile}/models.json"
         args = ["run", "-d", "--replace", "--name", container,
                 "-v", f"{workspace}:/workspace:Z",
                 "-v", f"{pi_env}:/pi-env/.env:ro,Z",
+                "-v", f"{models}:/pi/agent/models.json:ro,Z",
+                "-e", "PI_CODING_AGENT_DIR=/pi/agent",
+                "-e", "PI_OFFLINE=1",
                 "-e", f"PI_MODEL={c['model']}",
                 proj["image"], "sleep", "infinity"]
         r = podman(args)
