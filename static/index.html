@@ -1,74 +1,16 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>litellm-free-benchmark · Orchestrator</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>
-:root{--bg:#142235;--panel:#1b2f47;--blue:#1975D1;--text:#eef4fb;--muted:#9db4cc}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
-header{display:flex;align-items:center;gap:14px;padding:18px 24px;border-bottom:3px solid var(--blue)}
-header img{width:40px;height:40px}h1{font-size:20px;margin:0}h1 span{color:var(--blue)}
-main{padding:24px;display:grid;gap:18px;max-width:1100px;margin:auto}
-.card{background:var(--panel);border-radius:12px;padding:18px}
-button{background:var(--blue);color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
-input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;border-radius:8px;padding:8px}
-.muted{color:var(--muted)}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #2a4562}
-</style>
-</head>
-<body>
-<header><img src="/favicon.svg" alt=""><h1>F24 <span>litellm-free-benchmark</span> Orchestrator</h1></header>
-<main>
-<section class="card">
-<span class="muted" id="health"></span>
-</section>
-<section class="card"><h2>Projects and candidates</h2><div id="projects" class="muted">Nothing loaded yet.</div></section>
-<section class="card"><h2>Runtime</h2>
-<label>Max Container
-<select id="maxc"><option>1</option><option>2</option></select></label>
-<button onclick="setRuntime()">Save</button>
-<span class="muted">One container, one render at a time.</span>
-</section>
-<section class="card"><h2>Loop</h2>
-<div id="loop-projects"></div>
-<label>Runs <input id="runs" type="number" value="1" min="1" max="100"></label>
-<button onclick="loop()">Start loop</button>
-<span class="muted">Selected projects, once per run. Run + commit is always one package.</span>
-</section>
-</main>
-<script>
-const H=()=>({'Content-Type':'application/json'}); // bearer cookie from login
-async function load(){
-  const h=await (await fetch('/health')).json();
-  document.getElementById('health').textContent='Status '+h.status+', running: '+(h.running.map(r=>r.candidate+' for '+Math.floor(r.duration_s/60)+' min').join(', ')||'none');
-  const ps=await (await fetch('/api/projects',{headers:H()})).json();
-  document.getElementById('loop-projects').innerHTML=ps.map(p=>
-    `<label><input type="checkbox" class="loop-project" value="${p.name}" checked> ${p.name}</label>`).join(' ');
-  document.getElementById('projects').innerHTML=ps.map(p=>
-    `<h3>${p.name}</h3><table><tr><th>Candidate</th><th>Plot</th><th>Model</th></tr>`+
-    p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td></tr>`).join('')+
-    `</table><button onclick="addCand('${p.name}')">+ new candidate</button>`).join('')||'No projects.';
-}
-async function run(p,c){await fetch(`/api/projects/${p}/candidates/${c}/run`,{method:'POST',headers:H()});load();}
-async function publish(p,c){await fetch(`/api/projects/${p}/candidates/${c}/publish`,{method:'POST',headers:H()});load();}
-async function addCand(p){
-  const name=prompt('Candidate, e.g. plot_02');if(!name)return;
-  const model=prompt('Model route');const workspace=prompt('Workspace path');
-  await fetch(`/api/projects/${p}/candidates`,{method:'POST',headers:H(),
-    body:JSON.stringify({name,plot:name,model,workspace})});load();
-}
-async function setRuntime(){
-  await fetch('/api/runtime',{method:'PUT',headers:H(),
-    body:JSON.stringify({max_containers:+document.getElementById('maxc').value})});load();
-}
-async function loop(){
-  await fetch('/api/loop',{method:'POST',headers:H(),
-    body:JSON.stringify({runs:+document.getElementById('runs').value,
-      commit:true,
-      projects:[...document.querySelectorAll('.loop-project:checked')].map(x=>x.value)})});load();
-}
-load();
-</script>
-</body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css">
+<script defer src="/static/benchmark.js"></script></head>
+<body><header><div class="wrap brand"><img src="/favicon.svg" width="35" height="35" alt=""><b>F24 SALES</b><span>Benchmark</span></div></header>
+<main class="wrap"><h1>Benchmark runs</h1>
+<div class="layout"><section class="panel"><h2>Start a loop</h2>
+<form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
+<div class="controls"><label>Rounds <input id="rounds" type="number" value="1" min="1" max="100" required></label>
+<button id="start" disabled>Start loop</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
+<section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><span id="wheel" class="wheel" hidden></span><strong id="phase">Connecting…</strong></div>
+<p id="step"></p><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
+<p id="detail" role="status"></p><p id="network" role="alert"></p><div id="results"></div></section></div>
+<details class="settings panel"><summary>Runner settings</summary><div class="controls"><label>Maximum containers <select id="maxc"><option>1</option><option>2</option></select></label><button type="button" class="secondary" id="save">Save</button></div>
+<details><summary>Add a candidate</summary><form id="candidate-form" class="candidate-fields"><label>Project<select id="candidate-project"></select></label><label>Candidate ID<input name="name" required></label><label>Model route<input name="model" required></label><label>Workspace path<input name="workspace" required></label><button class="secondary">Add candidate</button></form></details><p id="settings-message" role="status"></p></details>
+</main></body></html>

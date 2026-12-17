@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import runner
+from . import loops, runner
 from .rpc import MAX_MESSAGE
 
 
@@ -21,6 +21,7 @@ def runtime(maximum):
 
 
 ACTIONS = {
+    "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
     "runtime": runtime, "candidate": candidate, "run": runner.run_candidate,
     "render": runner.render_project, "publish": runner.publish,

@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .candidate_runner import ensure_runner, prepare, safe_id
+from .candidate_runner import child, ensure_runner, prepare, safe_id
 from .candidate_job import pi_command
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -205,6 +205,11 @@ def launch_disposable(plan, logfile):
 
 
 def run_candidate(name: str, cand: str, dry_run: bool = False):
+    response, _ = start_candidate(name, cand, dry_run)
+    return response
+
+
+def start_candidate(name: str, cand: str, dry_run: bool = False):
     safe_id(cand)
     proj = load_project(name)
     c = next((x for x in proj["candidates"] if x["name"] == cand), None)
@@ -222,7 +227,7 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
             raise HTTPException(409, "remove_container_after_run must be a boolean")
         if dry_run:
             return {"candidate": cand, "container": container, "model": c["model"],
-                    "stage": stage.name, "status": "ready", "remove_container_after_run": remove}
+                    "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
@@ -239,7 +244,8 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
         threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
                           "log": str(logpath), "container": container}
-    return {"candidate": cand, "container": container, "started": datetime.now(timezone.utc).isoformat()}
+        started = _running[cand]["started"].isoformat()
+    return {"candidate": cand, "container": container, "stage": stage.name, "started": started}, proc
 
 
 def publish(name: str, cand: str):

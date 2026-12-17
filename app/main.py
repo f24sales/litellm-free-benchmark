@@ -75,7 +75,12 @@ class LoopIn(BaseModel):
     projects: list[str] = []
 
 
-@app.post("/api/loop", dependencies=[Depends(auth)])
+@app.get("/api/loop", dependencies=[Depends(auth)])
+def loop_status():
+    return call("loopStatus")
+
+
+@app.post("/api/loop", status_code=202, dependencies=[Depends(auth)])
 def loop(body: LoopIn):
     """Loop package: each run iterates every project candidate once,
     podman run then commit+push on exit 0 (checkbox, default on)."""

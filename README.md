@@ -10,8 +10,12 @@ competition on free LLM routes. One container, one render at a time.
   set by hand on disk, never via API. `%stage_txt%` is the highest
   stage prompt from the candidate passfile, never beyond the
   current stage.
-- Auto commit + push of only `candidates/<candidate>` with a
-  timestamp, to the private repo `f24sales/litellm-free-benchmark-private`.
+- Each successful loop step commits its new or modified workspace output in
+  `projects/<project>/candidates/<candidate>/runs/<run-id>/` in the private
+  repo `f24sales/litellm-free-benchmark-private`. Each directory contains
+  a run manifest and the changed files with their relative paths. The snapshot
+  excludes hidden paths, symlinks, and credential files ending in .env, .key,
+  or .pem. Change detection uses file size and modification time.
   Agent workspaces may contain credentials, never public. One repo,
   no repo per candidate. `.git` stays out of
   Nextcloud.

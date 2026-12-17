@@ -1,0 +1,97 @@
+"use strict";
+const el = id => document.getElementById(id);
+const choiceKey = "f24.benchmark.projects";
+let projects = [], state = {status:"unknown"}, submitting = false;
+let selected = null, synced = false;
+try {
+  const saved = JSON.parse(localStorage.getItem(choiceKey));
+  if (Array.isArray(saved)) selected = new Set(saved);
+} catch {}
+function remember() {
+  try { localStorage.setItem(choiceKey, JSON.stringify([...selected])); } catch {}
+}
+async function request(path, method = "GET", data) {
+  const options = {method, cache:"no-store", signal:AbortSignal.timeout(20000)};
+  if (data !== undefined) {
+    options.headers = {"Content-Type":"application/json"};
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  if (response.status === 401) throw Error("Session expired. Reload to sign in.");
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(typeof body.detail === "string" ? body.detail : "Request failed (HTTP " + response.status + ").");
+  return body;
+}
+function plan() {
+  const n = projects.filter(p=>selected?.has(p.name)).reduce((a,p)=>a+p.candidates.length,0);
+  const rounds=el("rounds").valueAsNumber, valid=Number.isInteger(rounds)&&rounds>=1&&rounds<=100;
+  const total=n*rounds;
+  el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a project and enter 1 to 100 rounds.";
+  el("start").disabled=!synced || submitting || state.status==="running" || !n || !valid;
+}
+async function loadProjects() {
+  projects=await request("/api/projects");
+  if (selected === null) selected=new Set(projects.map(p=>p.name));
+  const box=el("projects"), dropdown=el("candidate-project");
+  box.replaceChildren(); dropdown.replaceChildren();
+  for (const p of projects) {
+    const label=document.createElement("label"), input=document.createElement("input"), info=document.createElement("span");
+    label.className="project"; input.type="checkbox"; input.value=p.name; input.checked=selected.has(p.name);
+    input.addEventListener("change",()=>{if(input.checked)selected.add(p.name);else selected.delete(p.name);remember();plan();});
+    info.textContent=p.name;
+    for(const c of p.candidates){const row=document.createElement("small");row.textContent=c.name+" · "+c.model;info.append(row);}
+    label.append(input,info);box.append(label);dropdown.add(new Option(p.name,p.name));
+  }
+  if(!projects.length)box.textContent="No projects available.";
+  plan();
+}
+function elapsed(){
+  if(!state.started)return "";
+  const end=state.finished?Date.parse(state.finished):Date.now();
+  const sec=Math.max(0,Math.floor((end-Date.parse(state.started))/1000));
+  return Math.floor(sec/60)+"m "+String(sec%60).padStart(2,"0")+"s elapsed";
+}
+function render(s) {
+  state=s; const running=s.status==="running", idle=s.status==="idle";
+  el("wheel").hidden=!(running||submitting);
+  el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
+  el("phase").className=s.status==="succeeded"?"success":(["failed","interrupted"].includes(s.status)?"error":"");
+  el("step").textContent=s.candidate?["Round "+s.round+"/"+s.rounds,s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
+  const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
+  el("count").textContent=s.total?s.completed+" / "+s.total+" candidate runs complete":"";
+  el("elapsed").textContent=elapsed();
+  el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
+  const results=el("results");results.replaceChildren();
+  if(s.recent?.length){const h=document.createElement("h3"),list=document.createElement("ul");h.textContent="Latest results";results.append(h,list);
+    for(const item of [...s.recent].reverse()){const li=document.createElement("li"),link=document.createElement("a");
+      li.textContent="Round "+item.round+" · "+item.candidate+" · "+item.files+" output file"+(item.files===1?"":"s")+" · ";
+      link.textContent=item.commit.slice(0,8);link.href="https://github.com/f24sales/litellm-free-benchmark-private/tree/"+encodeURIComponent(item.commit)+"/"+item.path.split("/").map(encodeURIComponent).join("/");
+      li.append(link);list.append(li);}
+  }
+  plan();
+}
+let revision=0;
+async function poll(){
+  const rev=revision;
+  try {const status=await request("/api/loop"); if(rev===revision&&!submitting){synced=true;el("network").textContent="";render(status);}}
+  catch(e){if(rev===revision){synced=false;el("network").textContent=e.message;plan();}}
+  finally {setTimeout(poll, state.status==="running"?1500:4000);}
+}
+el("loop-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(el("start").disabled)return;
+  submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
+  try {const names=projects.filter(p=>selected.has(p.name)).map(p=>p.name);
+    render(await request("/api/loop","POST",{projects:names,runs:el("rounds").valueAsNumber,commit:true}));
+    if(matchMedia("(max-width:720px)").matches)document.querySelector(".status").scrollIntoView({block:"start"});}
+  catch(err){el("selection-error").textContent=err.message; synced=false;}
+  finally{submitting=false;revision++;render(state);}
+});
+el("rounds").addEventListener("input",plan);
+el("save").addEventListener("click",async()=>{try{await request("/api/runtime","PUT",{max_containers:+el("maxc").value});el("settings-message").textContent="Settings saved.";}catch(e){el("settings-message").textContent=e.message;}});
+el("candidate-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget,fields=Object.fromEntries(new FormData(form));try{
+  await request("/api/projects/"+encodeURIComponent(el("candidate-project").value)+"/candidates","POST",{...fields,plot:fields.name});await loadProjects();form.reset();el("settings-message").textContent="Candidate saved.";
+}catch(err){el("settings-message").textContent=err.message;}});
+loadProjects().catch(e=>{el("projects").textContent=e.message;});
+request("/health").then(h=>{el("maxc").value=h.runtime.max_containers;}).catch(e=>{el("settings-message").textContent=e.message;});
+setInterval(()=>{if(state.status==="running")el("elapsed").textContent=elapsed();},1000);
+poll();
