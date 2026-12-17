@@ -102,12 +102,12 @@ def guard_mount(project: dict, path: str) -> str:
     return str(rp)
 
 
-def highest_stage_txt(workspace: str) -> str:
-    """Stage prompt up to and including the current stage, from passfile."""
+def highest_stage_txt(workspace: str, cand: dict) -> str:
     ws = Path(workspace)
-    passfiles = list(ws.rglob("passfile.json"))
-    if not passfiles:
-        raise HTTPException(400, "no passfile.json in workspace")
+    names = {cand["name"], cand.get("plot")}
+    passfiles = [p for p in ws.rglob("passfile.json") if p.parent.name in names]
+    if len(passfiles) != 1:
+        raise HTTPException(400, f"passfile for {cand['name']}: {len(passfiles)} matches")
     pf = json.loads(passfiles[0].read_text())
     level = pf.get("next_open_level", 0)
     stage = passfiles[0].parent / f"stage{level}.txt"
@@ -212,7 +212,7 @@ def run_candidate(name: str, cand: str):
         # Each container sees only its own env file, mounted read-only.
         pi_env = guard_mount(proj, c.get("pi_env") or
                              f"{proj['roots']['pi_env']}/{cand}.env")
-        stage_txt = highest_stage_txt(workspace)
+        stage_txt = highest_stage_txt(workspace, c)
         cmd = proj["exec_command"].replace("%stage_txt%", stage_txt.replace('"', "'"))
         args = ["run", "-d", "--replace", "--name", container,
                 "-v", f"{workspace}:/workspace:Z",
