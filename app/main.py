@@ -62,7 +62,11 @@ def load_project(name: str) -> dict:
     for p in (PROJECTS / name / "project.json", PROJECTS / f"{name}.json"):
         if p.exists():
             proj = json.loads(p.read_text())
-            local = p.parent / "local.json"
+            # Supplementary settings: custom/<project>/local.json
+            # beside the projects mount, placed by hand, never in repo.
+            local = PROJECTS.parent / "custom" / name / "local.json"
+            if not local.exists():
+                local = p.parent / "local.json"
             if local.exists():
                 # Inherited local overrides, placed by hand on the host,
                 # never in the repo. Local wins over the SOT.
