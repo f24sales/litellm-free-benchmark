@@ -236,8 +236,9 @@ async def login(request: Request):
     if not BEARER or body.get("bearer") != BEARER:
         raise HTTPException(401, "unauthorized")
     resp = JSONResponse({"status": "ok"})
+    max_age = 90 * 24 * 3600 if body.get("remember_90d") else None
     resp.set_cookie("orchestrator_bearer", BEARER, httponly=True,
-                    samesite="strict", secure=True)
+                    samesite="strict", secure=True, max_age=max_age)
     return resp
 
 
