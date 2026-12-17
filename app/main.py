@@ -57,15 +57,19 @@ def save_runtime(cfg: dict):
 def load_project(name: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise HTTPException(400, "bad project name")
-    p = PROJECTS / f"{name}.json"
-    if not p.exists():
-        raise HTTPException(404, "project not found")
-    return json.loads(p.read_text())
+    # Project folder layout: projects/<name>/project.json (SOT),
+    # stages/, spec, passfile and everything else beside it.
+    for p in (PROJECTS / name / "project.json", PROJECTS / f"{name}.json"):
+        if p.exists():
+            return json.loads(p.read_text())
+    raise HTTPException(404, "project not found")
 
 
 def save_project(proj: dict):
     PROJECTS.mkdir(parents=True, exist_ok=True)
-    (PROJECTS / f"{proj['name']}.json").write_text(json.dumps(proj, indent=2))
+    folder = PROJECTS / proj["name"]
+    target = folder / "project.json" if folder.is_dir() else PROJECTS / f"{proj['name']}.json"
+    target.write_text(json.dumps(proj, indent=2))
 
 
 def guard_mount(project: dict, path: str) -> str:
@@ -141,7 +145,12 @@ def run_log(cand: str, lines: int = 100):
 @app.get("/api/projects", dependencies=[Depends(auth)])
 def list_projects():
     PROJECTS.mkdir(parents=True, exist_ok=True)
-    return [json.loads(p.read_text()) for p in sorted(PROJECTS.glob("*.json"))]
+    out = []
+    for d in sorted(PROJECTS.iterdir()):
+        f = d / "project.json" if d.is_dir() else d
+        if f.suffix == ".json" and f.exists():
+            out.append(json.loads(f.read_text()))
+    return out
 
 
 @app.post("/api/projects/{name}/candidates", dependencies=[Depends(auth)])
