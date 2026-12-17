@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litellm-free-benchmark · Orchestrator</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#142235;--panel:#1b2f47;--blue:#1975D1;--text:#eef4fb;--muted:#9db4cc}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:18px 24px;border-bottom:3px solid var(--blue)}
+header img{width:40px;height:40px}h1{font-size:20px;margin:0}h1 span{color:var(--blue)}
+main{padding:24px;display:grid;gap:18px;max-width:1100px;margin:auto}
+.card{background:var(--panel);border-radius:12px;padding:18px}
+button{background:var(--blue);color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
+input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;border-radius:8px;padding:8px}
+.muted{color:var(--muted)}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #2a4562}
+</style>
+</head>
+<body>
+<header><img src="/favicon.svg" alt=""><h1>F24 <span>litellm-free-benchmark</span> Orchestrator</h1></header>
+<main>
+<section class="card">
+<label>Bearer <input id="bearer" type="password" size="42"></label>
+<button onclick="load()">Projekte laden</button>
+<span class="muted" id="health"></span>
+</section>
+<section class="card"><h2>Projekte und Kandidaten</h2><div id="projects" class="muted">Noch nichts geladen.</div></section>
+<section class="card"><h2>Runtime</h2>
+<label>Max Container
+<select id="maxc"><option>1</option><option>2</option></select></label>
+<button onclick="setRuntime()">Speichern</button>
+<span class="muted">Ein Container, ein Render zur Zeit.</span>
+</section>
+</main>
+<script>
+const H=()=>({Authorization:'Bearer '+document.getElementById('bearer').value,'Content-Type':'application/json'});
+async function load(){
+  const h=await (await fetch('/health')).json();
+  document.getElementById('health').textContent='Status '+h.status+', laufend: '+(h.running.join(', ')||'keiner');
+  const ps=await (await fetch('/api/projects',{headers:H()})).json();
+  document.getElementById('projects').innerHTML=ps.map(p=>
+    `<h3>${p.name}</h3><table><tr><th>Kandidat</th><th>Plot</th><th>Modell</th><th></th><th></th></tr>`+
+    p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td>
+      <td><button onclick="run('${p.name}','${c.name}')">Pi starten</button></td>
+      <td><button onclick="publish('${p.name}','${c.name}')">GitHub Publish</button></td></tr>`).join('')+
+    `</table><button onclick="addCand('${p.name}')">+ neuer Kandidat</button>`).join('')||'Keine Projekte.';
+}
+async function run(p,c){await fetch(`/api/projects/${p}/candidates/${c}/run`,{method:'POST',headers:H()});load();}
+async function publish(p,c){await fetch(`/api/projects/${p}/candidates/${c}/publish`,{method:'POST',headers:H()});load();}
+async function addCand(p){
+  const name=prompt('Kandidat, z.B. plot_02');if(!name)return;
+  const model=prompt('Modellroute');const workspace=prompt('Workspace-Pfad');
+  await fetch(`/api/projects/${p}/candidates`,{method:'POST',headers:H(),
+    body:JSON.stringify({name,plot:name,model,workspace})});load();
+}
+async function setRuntime(){
+  await fetch('/api/runtime',{method:'PUT',headers:H(),
+    body:JSON.stringify({max_containers:+document.getElementById('maxc').value})});load();
+}
+</script>
+</body>
+</html>
