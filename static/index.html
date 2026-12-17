@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -22,35 +22,35 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 <main>
 <section class="card">
 <label>Bearer <input id="bearer" type="password" size="42"></label>
-<button onclick="load()">Projekte laden</button>
+<button onclick="load()">Load projects</button>
 <span class="muted" id="health"></span>
 </section>
-<section class="card"><h2>Projekte und Kandidaten</h2><div id="projects" class="muted">Noch nichts geladen.</div></section>
+<section class="card"><h2>Projects and candidates</h2><div id="projects" class="muted">Nothing loaded yet.</div></section>
 <section class="card"><h2>Runtime</h2>
 <label>Max Container
 <select id="maxc"><option>1</option><option>2</option></select></label>
-<button onclick="setRuntime()">Speichern</button>
-<span class="muted">Ein Container, ein Render zur Zeit.</span>
+<button onclick="setRuntime()">Save</button>
+<span class="muted">One container, one render at a time.</span>
 </section>
 </main>
 <script>
 const H=()=>({Authorization:'Bearer '+document.getElementById('bearer').value,'Content-Type':'application/json'});
 async function load(){
   const h=await (await fetch('/health')).json();
-  document.getElementById('health').textContent='Status '+h.status+', laufend: '+(h.running.map(r=>r.candidate+' seit '+Math.floor(r.duration_s/60)+' min').join(', ')||'keiner');
+  document.getElementById('health').textContent='Status '+h.status+', running: '+(h.running.map(r=>r.candidate+' for '+Math.floor(r.duration_s/60)+' min').join(', ')||'none');
   const ps=await (await fetch('/api/projects',{headers:H()})).json();
   document.getElementById('projects').innerHTML=ps.map(p=>
-    `<h3>${p.name}</h3><table><tr><th>Kandidat</th><th>Plot</th><th>Modell</th><th></th><th></th></tr>`+
+    `<h3>${p.name}</h3><table><tr><th>Candidate</th><th>Plot</th><th>Model</th><th></th><th></th></tr>`+
     p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td>
-      <td><button onclick="run('${p.name}','${c.name}')">Pi starten</button></td>
+      <td><button onclick="run('${p.name}','${c.name}')">Start Pi</button></td>
       <td><button onclick="publish('${p.name}','${c.name}')">GitHub Publish</button></td></tr>`).join('')+
-    `</table><button onclick="addCand('${p.name}')">+ neuer Kandidat</button>`).join('')||'Keine Projekte.';
+    `</table><button onclick="addCand('${p.name}')">+ neuer Candidate</button>`).join('')||'No projects.';
 }
 async function run(p,c){await fetch(`/api/projects/${p}/candidates/${c}/run`,{method:'POST',headers:H()});load();}
 async function publish(p,c){await fetch(`/api/projects/${p}/candidates/${c}/publish`,{method:'POST',headers:H()});load();}
 async function addCand(p){
-  const name=prompt('Kandidat, z.B. plot_02');if(!name)return;
-  const model=prompt('Modellroute');const workspace=prompt('Workspace-Pfad');
+  const name=prompt('Candidate, z.B. plot_02');if(!name)return;
+  const model=prompt('Modelroute');const workspace=prompt('Workspace path');
   await fetch(`/api/projects/${p}/candidates`,{method:'POST',headers:H(),
     body:JSON.stringify({name,plot:name,model,workspace})});load();
 }
