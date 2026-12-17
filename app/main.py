@@ -186,9 +186,9 @@ def publish(name: str, cand: str):
     git_root = guard_mount(proj, proj["roots"]["git"])
     sub = f"candidates/{cand}"
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Commit only, never publish: no push from the orchestrator.
     for args in (["git", "-C", git_root, "add", sub],
-                 ["git", "-C", git_root, "commit", "-m", f"{cand} {ts}"],
-                 ["git", "-C", git_root, "push"]):
+                 ["git", "-C", git_root, "commit", "-m", f"{cand} {ts}"]):
         r = subprocess.run(args, capture_output=True, text=True, timeout=120)
         if r.returncode != 0 and "nothing to commit" not in r.stdout:
             raise HTTPException(502, (r.stderr or r.stdout)[-500:])
