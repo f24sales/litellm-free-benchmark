@@ -64,7 +64,7 @@ def load_project(name: str) -> dict:
             proj = json.loads(p.read_text())
             # Supplementary settings: custom/<project>/local.json
             # beside the projects mount, placed by hand, never in repo.
-            local = PROJECTS.parent / "custom" / name / "local.json"
+            local = ROOT / "custom" / name / "local.json"
             if not local.exists():
                 local = p.parent / "local.json"
             if local.exists():
@@ -72,7 +72,12 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
-                    if isinstance(v, dict) and isinstance(proj.get(k), dict):
+                    if k == "candidates":
+                        by_name = {c["name"]: c for c in proj.get("candidates", [])}
+                        for oc in v:
+                            by_name[oc["name"]] = {**by_name.get(oc["name"], {}), **oc}
+                        proj[k] = list(by_name.values())
+                    elif isinstance(v, dict) and isinstance(proj.get(k), dict):
                         proj[k] = {**proj[k], **v}
                     else:
                         proj[k] = v
