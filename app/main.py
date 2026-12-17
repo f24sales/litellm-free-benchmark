@@ -28,7 +28,7 @@ PODMAN = os.environ.get("ORCHESTRATOR_PODMAN_BIN", "/usr/bin/podman")
 
 app = FastAPI(title="litellm-free-benchmark orchestrator")
 _lock = threading.Lock()
-_running: dict[str, subprocess.Popen] = {}
+_running: dict[str, dict] = {}  # cand -> {proc, started, log}
 
 
 def auth(authorization: str = Header(default="")):
@@ -114,7 +114,25 @@ class RuntimeIn(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ready", "running": list(_running), "runtime": runtime()}
+    now = datetime.now(timezone.utc)
+    running = [{"candidate": k, "container": v["container"],
+                "started": v["started"].isoformat(),
+                "duration_s": int((now - v["started"]).total_seconds()),
+                "log": v["log"]}
+               for k, v in _running.items() if v["proc"].poll() is None]
+    return {"status": "ready", "running": running, "runtime": runtime()}
+
+
+@app.get("/api/logs/{cand}", dependencies=[Depends(auth)])
+def run_log(cand: str, lines: int = 100):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", cand):
+        raise HTTPException(400, "bad candidate")
+    logdir = DATA / "logs"
+    logs = sorted(logdir.glob(f"{cand}-*.log")) if logdir.exists() else []
+    if not logs:
+        raise HTTPException(404, "no log for candidate")
+    tail = logs[-1].read_text(errors="replace").splitlines()[-lines:]
+    return {"candidate": cand, "log": logs[-1].name, "lines": tail}
 
 
 @app.get("/api/projects", dependencies=[Depends(auth)])
@@ -159,7 +177,7 @@ def run_candidate(name: str, cand: str):
     if not c:
         raise HTTPException(404, "candidate not found")
     with _lock:
-        alive = {k: v for k, v in _running.items() if v.poll() is None}
+        alive = {k: v for k, v in _running.items() if v["proc"].poll() is None}
         _running.clear(); _running.update(alive)
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, one render at a time")
@@ -176,10 +194,14 @@ def run_candidate(name: str, cand: str):
         r = podman(args)
         if r.returncode != 0:
             raise HTTPException(502, r.stderr[-500:])
+        logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
+        logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        logfile = open(logpath, "ab")
         proc = subprocess.Popen(
             [PODMAN, "exec", container, "sh", "-c", cmd],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        _running[cand] = proc
+            stdout=logfile, stderr=subprocess.STDOUT)
+        _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
+                          "log": str(logpath), "container": container}
     return {"candidate": cand, "container": container, "started": datetime.now(timezone.utc).isoformat()}
 
 
