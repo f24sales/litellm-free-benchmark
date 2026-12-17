@@ -61,22 +61,25 @@ def prepare(root, project, candidate):
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
             "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
-    shared = root / "pi-env/litellm-free"
-    if provider == "litellm-free":
-        expected = f"{shared}:/opt/benchmark/litellm-free:ro"
-        if profile.get("catalog_mount") != expected:
-            raise HTTPException(409, "Shared catalog mount is missing from the installed profile")
-        args += ["-v", profile["catalog_mount"]]
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
-    catalog = shared / "models.json" if provider == "litellm-free" else Path(profile["models"])
+    catalog = Path(profile["models"])
     models = json.loads(catalog.read_bytes())["providers"][provider]["models"]
     if model not in {row["id"] for row in models}:
         raise HTTPException(409, "Candidate model is missing from its Pi catalog")
     args.extend(profile["options"])
+    if provider == "litellm-free":
+        expected = f"{catalog}:/home/builder/.pi/agent/models.json:ro"
+        if profile.get("catalog_mount") != expected:
+            raise HTTPException(409, "Missing read-only Pi catalog mount")
+        args.extend(["-v", expected])
     args.append(project["image"])
     owner = project["name"] + "/" + name
     digest = hashlib.sha256(json.dumps(args).encode() + env.read_bytes()).hexdigest()
+    if provider == "litellm-free":
+        # Atomic catalog replacements require a fresh single-file bind at the next run.
+        stat = catalog.stat()
+        digest = hashlib.sha256(f"{digest}:{stat.st_dev}:{stat.st_ino}".encode()).hexdigest()
     argv = shlex.split(project["exec_command"])
     if argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model, "--print", stage.read_text()]
@@ -113,28 +116,3 @@ def ensure_runner(podman, plan):
     if exists is None or exists.returncode == 1:
         checked("run", "-d", "--label", "benchmark.owner=" + owner,
                 "--label", "benchmark.config=" + digest, *args)
-    if any(arg.endswith(":/opt/benchmark/litellm-free:ro") for arg in args):
-        checked("exec", "--user", "builder", name, "python3", "-c", LINK_CATALOG)
-
-
-LINK_CATALOG = """
-import json
-import os
-from pathlib import Path
-from uuid import uuid4
-
-source = Path('/opt/benchmark/litellm-free/models.json')
-assert set(json.loads(source.read_text())['providers']) == {'litellm-free'}
-profile = Path('/home/builder/.pi/agent')
-profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-target = profile / 'models.json'
-if not (target.is_symlink() and target.readlink() == source):
-    if target.exists() and set(json.loads(target.read_text())['providers']) - {'litellm-free'}:
-        raise ValueError('Refusing to replace a multi-provider Pi profile')
-    temp = profile / ('.models-' + uuid4().hex)
-    try:
-        temp.symlink_to(source)
-        os.replace(temp, target)
-    finally:
-        temp.unlink(missing_ok=True)
-"""

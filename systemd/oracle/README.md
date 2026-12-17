@@ -17,10 +17,11 @@ individual mode-0600 `pi-env/<candidate>.env` files.
 Each hand-installed `custom/<project>/podman.json` maps a candidate ID to
 its container name, workspace, Pi model file and Podman options (including
 its dedicated volumes). The workspace is mounted at `/workspace`. For
-LiteLLM Free profiles, set `catalog_mount` to the absolute host
-`pi-env/litellm-free` directory followed by `:/opt/benchmark/litellm-free:ro`.
-The whole directory is mounted so atomic replacements of models.json become
-visible inside existing containers. Plot 1 uses its dedicated Mistral profile.
+LiteLLM Free runs, the shared catalog lives in
+`~/data/pi-profiles/litellm-free/models.json`. Set `catalog_mount` to its
+absolute path followed by `:/home/builder/.pi/agent/models.json:ro`. The
+runner refreshes the bind on the next run after n8n replaces the catalog.
+Plot 1 uses the separate `~/data/pi-profiles/mistral/` profile.
 
 An authenticated POST to
 `/api/projects/<project>/candidates/<candidate>/run?dry_run=true`
