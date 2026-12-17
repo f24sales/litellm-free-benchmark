@@ -37,7 +37,7 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 const H=()=>({Authorization:'Bearer '+document.getElementById('bearer').value,'Content-Type':'application/json'});
 async function load(){
   const h=await (await fetch('/health')).json();
-  document.getElementById('health').textContent='Status '+h.status+', laufend: '+(h.running.join(', ')||'keiner');
+  document.getElementById('health').textContent='Status '+h.status+', laufend: '+(h.running.map(r=>r.candidate+' seit '+Math.floor(r.duration_s/60)+' min').join(', ')||'keiner');
   const ps=await (await fetch('/api/projects',{headers:H()})).json();
   document.getElementById('projects').innerHTML=ps.map(p=>
     `<h3>${p.name}</h3><table><tr><th>Kandidat</th><th>Plot</th><th>Modell</th><th></th><th></th></tr>`+
