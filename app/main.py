@@ -69,6 +69,20 @@ def publish(name: str, cand: str):
     return call("publish", name=name, cand=cand)
 
 
+class LoopIn(BaseModel):
+    runs: int = 1
+    commit: bool = True
+
+
+@app.post("/api/loop", dependencies=[Depends(auth)])
+def loop(body: LoopIn):
+    """Loop package: each run iterates every project candidate once,
+    podman run then commit+push on exit 0 (checkbox, default on)."""
+    if body.runs < 1 or body.runs > 100:
+        raise HTTPException(400, "runs must be 1..100")
+    return call("loop", runs=body.runs, commit=body.commit)
+
+
 @app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])
 def render(name: str):
     return call("render", name=name)
