@@ -22,7 +22,8 @@ DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
 PROJECTS = DATA / "projects"
 RUNTIME = DATA / "runtime.yaml"
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
-PI_COMMAND = os.environ.get("ORCHESTRATOR_PI_COMMAND", 'pi "%stage_txt%"')
+# Guardrail: the podman exec command lives only in the project JSON,
+# set by hand on disk. It is never accepted or changed via API.
 PODMAN = os.environ.get("ORCHESTRATOR_PODMAN_BIN", "/usr/bin/podman")
 
 app = FastAPI(title="litellm-free-benchmark orchestrator")
@@ -91,6 +92,8 @@ def podman(args: list[str]) -> subprocess.CompletedProcess:
 
 
 class ProjectIn(BaseModel):
+    # No exec_command here on purpose: podman exec is set by hand in
+    # the project JSON on disk, never via API.
     name: str
     image: str
     roots: dict
@@ -164,7 +167,7 @@ def run_candidate(name: str, cand: str):
         workspace = guard_mount(proj, c["workspace"])
         pi_env = guard_mount(proj, proj["roots"]["pi_env"])
         stage_txt = highest_stage_txt(workspace)
-        cmd = PI_COMMAND.replace("%stage_txt%", stage_txt.replace('"', "'"))
+        cmd = proj["exec_command"].replace("%stage_txt%", stage_txt.replace('"', "'"))
         args = ["run", "-d", "--replace", "--name", container,
                 "-v", f"{workspace}:/workspace:Z",
                 "-v", f"{pi_env}:/pi-env:ro,Z",
