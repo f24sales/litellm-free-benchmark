@@ -32,10 +32,11 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 <span class="muted">One container, one render at a time.</span>
 </section>
 <section class="card"><h2>Loop</h2>
+<div id="loop-projects"></div>
 <label>Runs <input id="runs" type="number" value="1" min="1" max="100"></label>
 <label><input id="commit" type="checkbox" checked> Commit + push after each run</label>
 <button onclick="loop()">Start loop</button>
-<span class="muted">Each run: palace once, plot_01 once, commit each.</span>
+<span class="muted">Selected projects, once per run, commit each.</span>
 </section>
 </main>
 <script>
@@ -44,18 +45,20 @@ async function load(){
   const h=await (await fetch('/health')).json();
   document.getElementById('health').textContent='Status '+h.status+', running: '+(h.running.map(r=>r.candidate+' for '+Math.floor(r.duration_s/60)+' min').join(', ')||'none');
   const ps=await (await fetch('/api/projects',{headers:H()})).json();
+  document.getElementById('loop-projects').innerHTML=ps.map(p=>
+    `<label><input type="checkbox" class="loop-project" value="${p.name}" checked> ${p.name}</label>`).join(' ');
   document.getElementById('projects').innerHTML=ps.map(p=>
     `<h3>${p.name}</h3><table><tr><th>Candidate</th><th>Plot</th><th>Model</th><th></th><th></th></tr>`+
     p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td>
       <td><button onclick="run('${p.name}','${c.name}')">Start Pi</button></td>
       <td><button onclick="publish('${p.name}','${c.name}')">GitHub Publish</button></td></tr>`).join('')+
-    `</table><button onclick="addCand('${p.name}')">+ neuer Candidate</button>`).join('')||'No projects.';
+    `</table><button onclick="addCand('${p.name}')">+ new candidate</button>`).join('')||'No projects.';
 }
 async function run(p,c){await fetch(`/api/projects/${p}/candidates/${c}/run`,{method:'POST',headers:H()});load();}
 async function publish(p,c){await fetch(`/api/projects/${p}/candidates/${c}/publish`,{method:'POST',headers:H()});load();}
 async function addCand(p){
-  const name=prompt('Candidate, z.B. plot_02');if(!name)return;
-  const model=prompt('Modelroute');const workspace=prompt('Workspace path');
+  const name=prompt('Candidate, e.g. plot_02');if(!name)return;
+  const model=prompt('Model route');const workspace=prompt('Workspace path');
   await fetch(`/api/projects/${p}/candidates`,{method:'POST',headers:H(),
     body:JSON.stringify({name,plot:name,model,workspace})});load();
 }
@@ -66,7 +69,8 @@ async function setRuntime(){
 async function loop(){
   await fetch('/api/loop',{method:'POST',headers:H(),
     body:JSON.stringify({runs:+document.getElementById('runs').value,
-      commit:document.getElementById('commit').checked})});load();
+      commit:document.getElementById('commit').checked,
+      projects:[...document.querySelectorAll('.loop-project:checked')].map(x=>x.value)})});load();
 }
 load();
 </script>
