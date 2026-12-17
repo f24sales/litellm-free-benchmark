@@ -21,7 +21,6 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 <header><img src="/favicon.svg" alt=""><h1>F24 <span>litellm-free-benchmark</span> Orchestrator</h1></header>
 <main>
 <section class="card">
-<label>Bearer <input id="bearer" type="password" size="42"></label>
 <button onclick="load()">Load projects</button>
 <span class="muted" id="health"></span>
 </section>
@@ -34,7 +33,7 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 </section>
 </main>
 <script>
-const H=()=>({Authorization:'Bearer '+document.getElementById('bearer').value,'Content-Type':'application/json'});
+const H=()=>({'Content-Type':'application/json'}); // bearer cookie from login
 async function load(){
   const h=await (await fetch('/health')).json();
   document.getElementById('health').textContent='Status '+h.status+', running: '+(h.running.map(r=>r.candidate+' for '+Math.floor(r.duration_s/60)+' min').join(', ')||'none');
@@ -58,6 +57,7 @@ async function setRuntime(){
   await fetch('/api/runtime',{method:'PUT',headers:H(),
     body:JSON.stringify({max_containers:+document.getElementById('maxc').value})});load();
 }
+load();
 </script>
 </body>
 </html>
