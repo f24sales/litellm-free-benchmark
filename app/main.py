@@ -72,6 +72,7 @@ def publish(name: str, cand: str):
 class LoopIn(BaseModel):
     runs: int = 1
     commit: bool = True
+    projects: list[str] = []
 
 
 @app.post("/api/loop", dependencies=[Depends(auth)])
@@ -80,7 +81,7 @@ def loop(body: LoopIn):
     podman run then commit+push on exit 0 (checkbox, default on)."""
     if body.runs < 1 or body.runs > 100:
         raise HTTPException(400, "runs must be 1..100")
-    return call("loop", runs=body.runs, commit=body.commit)
+    return call("loop", runs=body.runs, commit=body.commit, projects=body.projects)
 
 
 @app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])
