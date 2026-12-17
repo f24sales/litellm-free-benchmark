@@ -31,6 +31,12 @@ input,select{background:#0e1a29;color:var(--text);border:1px solid #33506f;borde
 <button onclick="setRuntime()">Save</button>
 <span class="muted">One container, one render at a time.</span>
 </section>
+<section class="card"><h2>Loop</h2>
+<label>Runs <input id="runs" type="number" value="1" min="1" max="100"></label>
+<label><input id="commit" type="checkbox" checked> Commit + push after each run</label>
+<button onclick="loop()">Start loop</button>
+<span class="muted">Each run: palace once, plot_01 once, commit each.</span>
+</section>
 </main>
 <script>
 const H=()=>({'Content-Type':'application/json'}); // bearer cookie from login
@@ -56,6 +62,11 @@ async function addCand(p){
 async function setRuntime(){
   await fetch('/api/runtime',{method:'PUT',headers:H(),
     body:JSON.stringify({max_containers:+document.getElementById('maxc').value})});load();
+}
+async function loop(){
+  await fetch('/api/loop',{method:'POST',headers:H(),
+    body:JSON.stringify({runs:+document.getElementById('runs').value,
+      commit:document.getElementById('commit').checked})});load();
 }
 load();
 </script>
