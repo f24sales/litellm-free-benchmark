@@ -8,6 +8,12 @@
   },
   "volumes": [],
   "candidates": [
-    {"name": "plot_01", "plot": "plot_01", "model": "blender-mistral-large-4", "workspace": "/srv/benchmark/workspaces/workspace_plot1"}
-  ]
+    {
+      "name": "plot_01",
+      "plot": "plot_01",
+      "model": "blender-mistral-large-4",
+      "workspace": "/srv/benchmark/workspaces/workspace_plot1"
+    }
+  ],
+  "exec_command": "pi \"%stage_txt%\""
 }
