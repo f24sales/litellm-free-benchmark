@@ -1,0 +1,28 @@
+"""Execute one disposable candidate inside its transient user service."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from .candidate_runner import ensure_runner
+
+
+def pi_command(podman, container, argv):
+    return [podman, "exec", "--user", "builder", "-e", "HOME=/home/builder",
+            "-e", "PI_CODING_AGENT_DIR=/home/builder/.pi/agent",
+            "--workdir", "/workspace", container, "flock", "-n",
+            "/tmp/benchmark-pi-run.lock", *argv]
+
+
+def main():
+    podman = sys.argv[1]
+    plan = json.load(sys.stdin)
+    cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
+    ensure_runner(podman, plan, cidfile=cidfile)
+    container = cidfile.read_text().strip()
+    return subprocess.run(pi_command(podman, container, plan[4])).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

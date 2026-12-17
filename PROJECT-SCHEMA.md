@@ -34,6 +34,7 @@ Fields:
 - `exec_command` (string, required): podman exec command template,
   set by hand in this file only, never via API.
   `%stage_txt%` = highest stage prompt from the candidate passfile
+- `remove_container_after_run` (optional boolean, default false) belongs to the project JSON. When true, the runner removes the candidate container after Pi exits, including failed runs. Bind mounts and named volumes persist.
 - `render_command` (string, optional): compose/render step after build
   runs, assembles all candidate objects into one map. Set by hand in
   this file only. Default `blender -b --python render.py`

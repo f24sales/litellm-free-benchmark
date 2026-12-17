@@ -85,7 +85,7 @@ def prepare(root, project, candidate):
     return container, owner, digest, args, argv, stage
 
 
-def ensure_runner(podman, plan):
+def ensure_runner(podman, plan, cidfile=None):
     name, owner, digest, args = plan[:4]
     def call(*cmd):
         return subprocess.run([podman, *cmd], capture_output=True, timeout=180)
@@ -102,14 +102,19 @@ def ensure_runner(podman, plan):
         labels = info["Config"].get("Labels") or {}
         if labels.get("benchmark.owner") != owner:
             raise HTTPException(409, "Container name is already in use outside this project")
+        if cidfile is not None and info["State"]["Running"]:
+            raise HTTPException(409, "Candidate container is already running")
         if labels.get("benchmark.config") == digest:
             if not info["State"]["Running"]:
-                checked("start", name)
+                if cidfile is not None:
+                    cidfile.write_text(info["Id"])
+                checked("start", info["Id"])
         else:
             if info["State"]["Running"]:
                 checked("exec", "--user", "builder", name, "flock", "-n", "/tmp/benchmark-pi-run.lock", "true")
             checked("rm", "--force", name)
             exists = None
     if exists is None or exists.returncode == 1:
-        checked("run", "-d", "--label", "benchmark.owner=" + owner,
+        cleanup = ["--rm", "--cidfile", str(cidfile)] if cidfile is not None else []
+        checked("run", "-d", *cleanup, "--label", "benchmark.owner=" + owner,
                 "--label", "benchmark.config=" + digest, *args)

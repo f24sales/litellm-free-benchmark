@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 import threading
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from .candidate_runner import ensure_runner, prepare, safe_id
+from .candidate_job import pi_command
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
@@ -62,6 +65,8 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
+                    if k == "remove_container_after_run":
+                        continue  # The private project owns its lifecycle policy.
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
                         for oc in v:
@@ -179,6 +184,26 @@ def set_runtime(body: RuntimeIn):
     return cfg
 
 
+def launch_disposable(plan, logfile):
+    # The user manager owns cleanup even if the web API or broker restarts.
+    unit = "benchmark-pi-" + safe_id(plan[0])
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    cidfile = runtime_dir / unit / "container.id"
+    command = [
+        "systemd-run", "--user", "--wait", "--collect", "--quiet", "--pipe",
+        "--unit", unit, "--working-directory", str(ROOT),
+        "--property", "RuntimeDirectory=" + unit,
+        "--property", "RuntimeDirectoryMode=0700",
+        "--property", f"ExecStopPost={PODMAN} rm --ignore --force --cidfile={cidfile}",
+        "--", sys.executable, "-m", "app.candidate_job", PODMAN,
+    ]
+    # The prompt goes to the job on stdin, outside the unit definition.
+    with tempfile.TemporaryFile() as payload:
+        payload.write(json.dumps(plan[:5]).encode())
+        payload.seek(0)
+        return subprocess.Popen(command, stdin=payload, stdout=logfile, stderr=subprocess.STDOUT)
+
+
 def run_candidate(name: str, cand: str, dry_run: bool = False):
     safe_id(cand)
     proj = load_project(name)
@@ -192,21 +217,23 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
             raise HTTPException(409, "max_containers reached, one render at a time")
         plan = prepare(ROOT, proj, c)
         container, _, _, _, argv, stage = plan
+        remove = proj.get("remove_container_after_run", False)
+        if type(remove) is not bool:
+            raise HTTPException(409, "remove_container_after_run must be a boolean")
         if dry_run:
             return {"candidate": cand, "container": container, "model": c["model"],
-                    "stage": stage.name, "status": "ready"}
+                    "stage": stage.name, "status": "ready", "remove_container_after_run": remove}
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
-        ensure_runner(PODMAN, plan)
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
         with open(logpath, "ab") as logfile:
-            proc = subprocess.Popen(
-                [PODMAN, "exec", "--user", "builder", "-e", "HOME=/home/builder",
-                 "-e", "PI_CODING_AGENT_DIR=/home/builder/.pi/agent",
-                 "--workdir", "/workspace", container, "flock", "-n",
-                 "/tmp/benchmark-pi-run.lock", *argv],
-                stdout=logfile, stderr=subprocess.STDOUT)
+            if remove:
+                proc = launch_disposable(plan, logfile)
+            else:
+                ensure_runner(PODMAN, plan)
+                proc = subprocess.Popen(pi_command(PODMAN, container, argv),
+                                        stdout=logfile, stderr=subprocess.STDOUT)
         event = logpath.with_suffix(".event")
         event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
         threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
