@@ -12,7 +12,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -112,7 +113,7 @@ class RuntimeIn(BaseModel):
     max_containers: int
 
 
-@app.get("/health")
+@app.get("/health", dependencies=[Depends(auth)])
 def health():
     now = datetime.now(timezone.utc)
     running = [{"candidate": k, "container": v["container"],
@@ -223,8 +224,28 @@ def publish(name: str, cand: str):
     return {"candidate": cand, "committed": ts, "subdir": sub}
 
 
+def authed(request: Request) -> bool:
+    return bool(BEARER) and (
+        request.headers.get("authorization") == f"Bearer {BEARER}"
+        or request.cookies.get("orchestrator_bearer") == BEARER)
+
+
+@app.post("/login")
+async def login(request: Request):
+    body = await request.json()
+    if not BEARER or body.get("bearer") != BEARER:
+        raise HTTPException(401, "unauthorized")
+    resp = JSONResponse({"status": "ok"})
+    resp.set_cookie("orchestrator_bearer", BEARER, httponly=True,
+                    samesite="strict", secure=True)
+    return resp
+
+
 @app.get("/", response_class=HTMLResponse)
-def index():
+def index(request: Request):
+    if not authed(request):
+        return HTMLResponse((ROOT / "static" / "login.html").read_text(),
+                            status_code=401)
     return (ROOT / "static" / "index.html").read_text()
 
 
