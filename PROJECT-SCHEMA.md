@@ -40,6 +40,9 @@ Fields:
 - `exec_command` (string, required): podman exec command template,
   set by hand in this file only, never via API.
   `%stage_txt%` = highest stage prompt from the candidate passfile
+- `render_command` (string, optional): compose/render step after build
+  runs, assembles all candidate objects into one map. Set by hand in
+  this file only. Default `blender -b --python render.py`
 - `candidates[].name` (string): candidate id, container `blender_<name>`
 - `candidates[].plot` (string): plot id
 - `candidates[].model` (string): LiteLLM route for this candidate
