@@ -34,8 +34,10 @@ _lock = threading.Lock()
 _running: dict[str, dict] = {}  # cand -> {proc, started, log}
 
 
-def auth(authorization: str = Header(default="")):
-    if not BEARER or authorization != f"Bearer {BEARER}":
+def auth(request: Request, authorization: str = Header(default="")):
+    if not BEARER or not (
+            authorization == f"Bearer {BEARER}"
+            or request.cookies.get("orchestrator_bearer") == BEARER):
         raise HTTPException(401, "unauthorized")
 
 
