@@ -197,7 +197,7 @@ def run_candidate(name: str, cand: str):
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, one render at a time")
         container = f"blender_{cand}"
-        workspace = guard_mount(proj, c["workspace"])
+        workspace = guard_mount(proj, c.get("workspace") or f"{proj['roots']['workspace']}/workspace_{cand}")
         pi_env = guard_mount(proj, proj["roots"]["pi_env"])
         stage_txt = highest_stage_txt(workspace)
         cmd = proj["exec_command"].replace("%stage_txt%", stage_txt.replace('"', "'"))
