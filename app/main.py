@@ -235,6 +235,39 @@ async def login(request: Request):
     return resp
 
 
+@app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])
+def render_project(name: str):
+    """Compose step: after build runs, assemble all candidate objects
+    into one map and render. Deterministic script from the project
+    folder (render.py, set by hand), or an AI pass via exec_command.
+    Runs through the same queue slot limit as builds."""
+    proj = load_project(name)
+    with _lock:
+        alive = {k: v for k, v in _running.items() if v["proc"].poll() is None}
+        _running.clear(); _running.update(alive)
+        if len(alive) >= runtime()["max_containers"]:
+            raise HTTPException(409, "max_containers reached, queue busy")
+        workspace = guard_mount(proj, proj["roots"]["workspace"])
+        logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
+        logpath = logdir / f"render-{name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        logfile = open(logpath, "ab")
+        # render command also only from project JSON, never via API
+        cmd = proj.get("render_command", "blender -b --python render.py")
+        container = f"render_{name}"
+        r = podman(["run", "-d", "--replace", "--name", container,
+                    "-v", f"{workspace}:/workspace:Z",
+                    proj["image"], "sleep", "infinity"])
+        if r.returncode != 0:
+            raise HTTPException(502, r.stderr[-500:])
+        proc = subprocess.Popen([PODMAN, "exec", container, "sh", "-c", cmd],
+                                stdout=logfile, stderr=subprocess.STDOUT)
+        _running[f"render:{name}"] = {"proc": proc,
+            "started": datetime.now(timezone.utc),
+            "log": str(logpath), "container": container}
+    return {"project": name, "render": "started",
+            "started": datetime.now(timezone.utc).isoformat()}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     if not authed(request):
