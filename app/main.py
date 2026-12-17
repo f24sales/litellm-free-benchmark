@@ -1,0 +1,208 @@
+"""litellm-free-benchmark orchestrator.
+
+Sequential Pi/Blender container orchestrator.
+One container, one render at a time. Podman actions are an allowlist,
+never free shell. Projects and candidates are JSON presets on disk.
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
+PROJECTS = DATA / "projects"
+RUNTIME = DATA / "runtime.yaml"
+BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
+PI_COMMAND = os.environ.get("ORCHESTRATOR_PI_COMMAND", 'pi "%stage_txt%"')
+PODMAN = os.environ.get("ORCHESTRATOR_PODMAN_BIN", "/usr/bin/podman")
+
+app = FastAPI(title="litellm-free-benchmark orchestrator")
+_lock = threading.Lock()
+_running: dict[str, subprocess.Popen] = {}
+
+
+def auth(authorization: str = Header(default="")):
+    if not BEARER or authorization != f"Bearer {BEARER}":
+        raise HTTPException(401, "unauthorized")
+
+
+def runtime() -> dict:
+    cfg = {"max_containers": int(os.environ.get("ORCHESTRATOR_MAX_CONTAINERS", "1"))}
+    if RUNTIME.exists():
+        for line in RUNTIME.read_text().splitlines():
+            if ":" in line and not line.strip().startswith("#"):
+                k, v = line.split(":", 1)
+                cfg[k.strip()] = int(v.strip()) if v.strip().isdigit() else v.strip()
+    return cfg
+
+
+def save_runtime(cfg: dict):
+    DATA.mkdir(parents=True, exist_ok=True)
+    RUNTIME.write_text("".join(f"{k}: {v}\n" for k, v in cfg.items()))
+
+
+def load_project(name: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise HTTPException(400, "bad project name")
+    p = PROJECTS / f"{name}.json"
+    if not p.exists():
+        raise HTTPException(404, "project not found")
+    return json.loads(p.read_text())
+
+
+def save_project(proj: dict):
+    PROJECTS.mkdir(parents=True, exist_ok=True)
+    (PROJECTS / f"{proj['name']}.json").write_text(json.dumps(proj, indent=2))
+
+
+def guard_mount(project: dict, path: str) -> str:
+    roots = [project["roots"][k] for k in ("workspace", "pi_env", "git")]
+    rp = Path(path).resolve()
+    if not any(str(rp).startswith(str(Path(r).resolve())) for r in roots):
+        raise HTTPException(400, f"mount outside project roots: {path}")
+    return str(rp)
+
+
+def highest_stage_txt(workspace: str) -> str:
+    """Stage prompt up to and including the current stage, from passfile."""
+    ws = Path(workspace)
+    passfiles = list(ws.rglob("passfile.json"))
+    if not passfiles:
+        raise HTTPException(400, "no passfile.json in workspace")
+    pf = json.loads(passfiles[0].read_text())
+    level = pf.get("next_open_level", 0)
+    stage = passfiles[0].parent / f"stage{level}.txt"
+    if not stage.exists():
+        raise HTTPException(400, f"stage{level}.txt missing")
+    return stage.read_text()
+
+
+def podman(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run([PODMAN, *args], capture_output=True, text=True, timeout=120)
+
+
+class ProjectIn(BaseModel):
+    name: str
+    image: str
+    roots: dict
+    volumes: list = []
+    candidates: list = []
+
+
+class CandidateIn(BaseModel):
+    name: str
+    plot: str
+    model: str
+    workspace: str
+
+
+class RuntimeIn(BaseModel):
+    max_containers: int
+
+
+@app.get("/health")
+def health():
+    return {"status": "ready", "running": list(_running), "runtime": runtime()}
+
+
+@app.get("/api/projects", dependencies=[Depends(auth)])
+def list_projects():
+    PROJECTS.mkdir(parents=True, exist_ok=True)
+    return [json.loads(p.read_text()) for p in sorted(PROJECTS.glob("*.json"))]
+
+
+@app.post("/api/projects", dependencies=[Depends(auth)])
+def create_project(proj: ProjectIn):
+    data = proj.model_dump()
+    for v in data["volumes"]:
+        guard_mount(data, v["source"])
+    save_project(data)
+    return data
+
+
+@app.post("/api/projects/{name}/candidates", dependencies=[Depends(auth)])
+def add_candidate(name: str, cand: CandidateIn):
+    proj = load_project(name)
+    guard_mount(proj, cand.workspace)
+    proj["candidates"] = [c for c in proj["candidates"] if c["name"] != cand.name]
+    proj["candidates"].append(cand.model_dump())
+    save_project(proj)
+    return proj
+
+
+@app.put("/api/runtime", dependencies=[Depends(auth)])
+def set_runtime(body: RuntimeIn):
+    if body.max_containers not in (1, 2):
+        raise HTTPException(400, "max_containers must be 1 or 2")
+    cfg = runtime()
+    cfg["max_containers"] = body.max_containers
+    save_runtime(cfg)
+    return cfg
+
+
+@app.post("/api/projects/{name}/candidates/{cand}/run", dependencies=[Depends(auth)])
+def run_candidate(name: str, cand: str):
+    proj = load_project(name)
+    c = next((x for x in proj["candidates"] if x["name"] == cand), None)
+    if not c:
+        raise HTTPException(404, "candidate not found")
+    with _lock:
+        alive = {k: v for k, v in _running.items() if v.poll() is None}
+        _running.clear(); _running.update(alive)
+        if len(alive) >= runtime()["max_containers"]:
+            raise HTTPException(409, "max_containers reached, one render at a time")
+        container = f"blender_{cand}"
+        workspace = guard_mount(proj, c["workspace"])
+        pi_env = guard_mount(proj, proj["roots"]["pi_env"])
+        stage_txt = highest_stage_txt(workspace)
+        cmd = PI_COMMAND.replace("%stage_txt%", stage_txt.replace('"', "'"))
+        args = ["run", "-d", "--replace", "--name", container,
+                "-v", f"{workspace}:/workspace:Z",
+                "-v", f"{pi_env}:/pi-env:ro,Z",
+                "-e", f"PI_MODEL={c['model']}",
+                proj["image"], "sleep", "infinity"]
+        r = podman(args)
+        if r.returncode != 0:
+            raise HTTPException(502, r.stderr[-500:])
+        proc = subprocess.Popen(
+            [PODMAN, "exec", container, "sh", "-c", cmd],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _running[cand] = proc
+    return {"candidate": cand, "container": container, "started": datetime.now(timezone.utc).isoformat()}
+
+
+@app.post("/api/projects/{name}/candidates/{cand}/publish", dependencies=[Depends(auth)])
+def publish(name: str, cand: str):
+    proj = load_project(name)
+    git_root = guard_mount(proj, proj["roots"]["git"])
+    sub = f"candidates/{cand}"
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for args in (["git", "-C", git_root, "add", sub],
+                 ["git", "-C", git_root, "commit", "-m", f"{cand} {ts}"],
+                 ["git", "-C", git_root, "push"]):
+        r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 and "nothing to commit" not in r.stdout:
+            raise HTTPException(502, (r.stderr or r.stdout)[-500:])
+    return {"candidate": cand, "committed": ts, "subdir": sub}
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (ROOT / "static" / "index.html").read_text()
+
+
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+@app.get("/favicon.svg")
+def favicon():
+    return FileResponse(ROOT / "static" / "favicon.svg", media_type="image/svg+xml")
