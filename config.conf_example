@@ -1,0 +1,5 @@
+# litellm-free-benchmark orchestrator runtime defaults
+#required: max containers running at once, runtime value in data/runtime.yaml via web UI
+#choices: 1 2
+#default-preset: 2
+ORCHESTRATOR_MAX_CONTAINERS=1
