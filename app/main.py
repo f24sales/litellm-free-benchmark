@@ -61,7 +61,18 @@ def load_project(name: str) -> dict:
     # stages/, spec, passfile and everything else beside it.
     for p in (PROJECTS / name / "project.json", PROJECTS / f"{name}.json"):
         if p.exists():
-            return json.loads(p.read_text())
+            proj = json.loads(p.read_text())
+            local = p.parent / "local.json"
+            if local.exists():
+                # Inherited local overrides, placed by hand on the host,
+                # never in the repo. Local wins over the SOT.
+                override = json.loads(local.read_text())
+                for k, v in override.items():
+                    if isinstance(v, dict) and isinstance(proj.get(k), dict):
+                        proj[k] = {**proj[k], **v}
+                    else:
+                        proj[k] = v
+            return proj
     raise HTTPException(404, "project not found")
 
 
@@ -147,9 +158,10 @@ def list_projects():
     PROJECTS.mkdir(parents=True, exist_ok=True)
     out = []
     for d in sorted(PROJECTS.iterdir()):
-        f = d / "project.json" if d.is_dir() else d
-        if f.suffix == ".json" and f.exists():
-            out.append(json.loads(f.read_text()))
+        if d.is_dir() and (d / "project.json").exists():
+            out.append(load_project(d.name))
+        elif d.suffix == ".json":
+            out.append(load_project(d.stem))
     return out
 
 
