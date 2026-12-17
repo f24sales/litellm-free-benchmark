@@ -1,0 +1,17 @@
+[Unit]
+Description=Rootless Podman benchmark runner
+After=user@1001.service
+Wants=user@1001.service
+RequiresMountsFor=/home/ubuntu/data/nextcloud-benchmark /home/ubuntu/f24sales/litellm-free-benchmark/data/projects
+
+[Service]
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/f24sales/litellm-free-benchmark
+Environment=HOME=/home/ubuntu
+Environment=XDG_RUNTIME_DIR=/run/user/1001
+Environment=CONTAINER_HOST=unix:///run/user/1001/podman/podman.sock
+ExecStart=/home/ubuntu/f24sales/litellm-free-benchmark/venv/bin/python -m app.broker
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

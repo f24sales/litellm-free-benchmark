@@ -1,0 +1,266 @@
+"""litellm-free-benchmark orchestrator.
+
+Sequential Pi/Blender container orchestrator.
+One container, one render at a time. Podman actions are an allowlist,
+never free shell. Projects and candidates are JSON presets on disk.
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+from .candidate_runner import ensure_runner, prepare, safe_id
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
+# Projects live in a mount bind on disk, placed there by hand.
+# The API only reads them, it never creates projects.
+PROJECTS = Path(os.environ.get("ORCHESTRATOR_PROJECTS", DATA / "projects"))
+RUNTIME = DATA / "runtime.yaml"
+PODMAN = os.environ.get("ORCHESTRATOR_PODMAN_BIN", "/usr/bin/podman")
+
+_lock = threading.Lock()
+_running: dict[str, dict] = {}  # cand -> {proc, started, log}
+
+
+def runtime() -> dict:
+    cfg = {"max_containers": int(os.environ.get("ORCHESTRATOR_MAX_CONTAINERS", "1"))}
+    if RUNTIME.exists():
+        for line in RUNTIME.read_text().splitlines():
+            if ":" in line and not line.strip().startswith("#"):
+                k, v = line.split(":", 1)
+                cfg[k.strip()] = int(v.strip()) if v.strip().isdigit() else v.strip()
+    return cfg
+
+
+def save_runtime(cfg: dict):
+    DATA.mkdir(parents=True, exist_ok=True)
+    RUNTIME.write_text("".join(f"{k}: {v}\n" for k, v in cfg.items()))
+
+
+def load_project(name: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise HTTPException(400, "bad project name")
+    # Project folder layout: projects/<name>/project.json (SOT),
+    # stages/, spec, passfile and everything else beside it.
+    for p in (PROJECTS / name / "project.json", PROJECTS / f"{name}.json"):
+        if p.exists():
+            proj = json.loads(p.read_text())
+            # Supplementary settings: custom/<project>/local.json
+            # beside the projects mount, placed by hand, never in repo.
+            local = ROOT / "custom" / name / "local.json"
+            if not local.exists():
+                local = p.parent / "local.json"
+            if local.exists():
+                # Inherited local overrides, placed by hand on the host,
+                # never in the repo. Local wins over the SOT.
+                override = json.loads(local.read_text())
+                for k, v in override.items():
+                    if k == "candidates":
+                        by_name = {c["name"]: c for c in proj.get("candidates", [])}
+                        for oc in v:
+                            by_name[oc["name"]] = {**by_name.get(oc["name"], {}), **oc}
+                        proj[k] = list(by_name.values())
+                    elif isinstance(v, dict) and isinstance(proj.get(k), dict):
+                        proj[k] = {**proj[k], **v}
+                    else:
+                        proj[k] = v
+            return proj
+    raise HTTPException(404, "project not found")
+
+
+def save_project(proj: dict):
+    PROJECTS.mkdir(parents=True, exist_ok=True)
+    folder = PROJECTS / proj["name"]
+    target = folder / "project.json" if folder.is_dir() else PROJECTS / f"{proj['name']}.json"
+    target.write_text(json.dumps(proj, indent=2))
+
+
+def guard_mount(project: dict, path: str) -> str:
+    roots = [project["roots"][k] for k in ("workspace", "pi_env", "git")]
+    rp = Path(path).resolve()
+    if not any(rp.is_relative_to(Path(r).resolve()) for r in roots):
+        raise HTTPException(400, f"mount outside project roots: {path}")
+    return str(rp)
+
+
+def podman(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run([PODMAN, *args], capture_output=True, text=True, timeout=120)
+
+
+class CandidateIn(BaseModel):
+    name: str
+    plot: str
+    model: str
+    workspace: str
+
+
+class RuntimeIn(BaseModel):
+    max_containers: int
+
+
+def health():
+    now = datetime.now(timezone.utc)
+    running = [{"candidate": k, "container": v["container"],
+                "started": v["started"].isoformat(),
+                "duration_s": int((now - v["started"]).total_seconds()),
+                "log": Path(v["log"]).name}
+               for k, v in _running.items() if v["proc"].poll() is None]
+    return {"status": "ready", "running": running, "runtime": runtime()}
+
+
+def run_log(cand: str, lines: int = 100):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", cand):
+        raise HTTPException(400, "bad candidate")
+    # Agent stdout is private. Only runner-generated events cross this boundary.
+    logdir = DATA / "logs"
+    events = sorted(logdir.glob(f"{cand}-*.event")) if logdir.is_dir() else []
+    if not events:
+        raise HTTPException(404, "No run events for candidate")
+    lines = max(1, min(200, int(lines)))
+    entries = []
+    for path in events[-lines:]:
+        entries.extend(path.read_text().splitlines())
+    return {"candidate": cand, "log": events[-1].name, "lines": entries[-lines:]}
+
+
+def record_completion(proc, event):
+    code = proc.wait()
+    with event.open("a") as stream:
+        stream.write(f"{datetime.now(timezone.utc).isoformat()} finished (exit {code})\n")
+
+
+def public_project(project):
+    return {"name": project["name"], "candidates": [
+        {key: candidate[key] for key in ("name", "plot", "model")}
+        for candidate in project.get("candidates", [])
+    ]}
+
+
+def list_projects():
+    PROJECTS.mkdir(parents=True, exist_ok=True)
+    out = []
+    for d in sorted(PROJECTS.iterdir()):
+        if d.is_dir() and (d / "project.json").exists():
+            out.append(load_project(d.name))
+        elif d.suffix == ".json":
+            out.append(load_project(d.stem))
+    return [public_project(project) for project in out]
+
+
+def add_candidate(name: str, cand: CandidateIn):
+    proj = load_project(name)
+    safe_id(cand.plot)
+    # Credentials, image, mounts and command are installed by the operator.
+    # An API client may select only an already provisioned candidate profile.
+    prepare(ROOT, proj, cand.model_dump())
+    source = PROJECTS / name / "project.json"
+    if not source.exists():
+        source = PROJECTS / f"{name}.json"
+    raw = json.loads(source.read_text())
+    raw["candidates"] = [c for c in raw["candidates"] if c["name"] != cand.name]
+    raw["candidates"].append(cand.model_dump())
+    save_project(raw)
+    return public_project(load_project(name))
+
+
+def set_runtime(body: RuntimeIn):
+    if body.max_containers not in (1, 2):
+        raise HTTPException(400, "max_containers must be 1 or 2")
+    cfg = runtime()
+    cfg["max_containers"] = body.max_containers
+    save_runtime(cfg)
+    return cfg
+
+
+def run_candidate(name: str, cand: str, dry_run: bool = False):
+    safe_id(cand)
+    proj = load_project(name)
+    c = next((x for x in proj["candidates"] if x["name"] == cand), None)
+    if not c:
+        raise HTTPException(404, "candidate not found")
+    with _lock:
+        alive = {k: v for k, v in _running.items() if v["proc"].poll() is None}
+        _running.clear(); _running.update(alive)
+        if len(alive) >= runtime()["max_containers"]:
+            raise HTTPException(409, "max_containers reached, one render at a time")
+        plan = prepare(ROOT, proj, c)
+        container, _, _, _, argv, stage = plan
+        if dry_run:
+            return {"candidate": cand, "container": container, "model": c["model"],
+                    "stage": stage.name, "status": "ready"}
+        if cand in alive or any(v["container"] == container for v in alive.values()):
+            raise HTTPException(409, "This candidate is already running")
+        ensure_runner(PODMAN, plan)
+        logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
+        logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        with open(logpath, "ab") as logfile:
+            proc = subprocess.Popen(
+                [PODMAN, "exec", "--user", "builder", "-e", "HOME=/home/builder",
+                 "--workdir", "/workspace", container, "flock", "-n",
+                 "/tmp/benchmark-pi-run.lock", *argv],
+                stdout=logfile, stderr=subprocess.STDOUT)
+        event = logpath.with_suffix(".event")
+        event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
+        threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
+        _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
+                          "log": str(logpath), "container": container}
+    return {"candidate": cand, "container": container, "started": datetime.now(timezone.utc).isoformat()}
+
+
+def publish(name: str, cand: str):
+    proj = load_project(name)
+    safe_id(cand)
+    if cand not in {row["name"] for row in proj["candidates"]}:
+        raise HTTPException(404, "Candidate not found")
+    git_root = guard_mount(proj, proj["roots"]["git"])
+    sub = f"candidates/{cand}"
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Auto push, but only to the private candidate repo (project git root
+    # must be a checkout of f24sales/litellm-free-benchmark-private).
+    # Agent workspaces may contain credentials: never push them public.
+    for args in (["git", "-C", git_root, "add", sub],
+                 ["git", "-C", git_root, "commit", "-m", f"{cand} {ts}"],
+                 ["git", "-C", git_root, "push"]):
+        r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 and "nothing to commit" not in r.stdout:
+            raise HTTPException(502, "Candidate publication failed")
+    return {"candidate": cand, "committed": ts, "subdir": sub}
+
+
+def render_project(name: str):
+    """Compose step: after build runs, assemble all candidate objects
+    into one map and render. Deterministic script from the project
+    folder (render.py, set by hand), or an AI pass via exec_command.
+    Runs through the same queue slot limit as builds."""
+    proj = load_project(name)
+    with _lock:
+        alive = {k: v for k, v in _running.items() if v["proc"].poll() is None}
+        _running.clear(); _running.update(alive)
+        if len(alive) >= runtime()["max_containers"]:
+            raise HTTPException(409, "max_containers reached, queue busy")
+        workspace = guard_mount(proj, proj["roots"]["workspace"])
+        logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
+        logpath = logdir / f"render-{name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        logfile = open(logpath, "ab")
+        # render command also only from project JSON, never via API
+        cmd = proj.get("render_command", "blender -b --python render.py")
+        container = f"render_{name}"
+        r = podman(["run", "-d", "--replace", "--name", container,
+                    "-v", f"{workspace}:/workspace:Z",
+                    proj["image"], "sleep", "infinity"])
+        if r.returncode != 0:
+            raise HTTPException(502, "Render container failed to start")
+        proc = subprocess.Popen([PODMAN, "exec", container, "sh", "-c", cmd],
+                                stdout=logfile, stderr=subprocess.STDOUT)
+        _running[f"render:{name}"] = {"proc": proc,
+            "started": datetime.now(timezone.utc),
+            "log": str(logpath), "container": container}
+    return {"project": name, "render": "started",
+            "started": datetime.now(timezone.utc).isoformat()}

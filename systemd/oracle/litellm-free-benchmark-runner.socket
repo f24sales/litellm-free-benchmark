@@ -1,0 +1,12 @@
+[Unit]
+Description=Local benchmark command socket
+
+[Socket]
+ListenStream=/run/litellm-free-benchmark-runner.sock
+SocketUser=ubuntu
+SocketGroup=benchmark-web
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

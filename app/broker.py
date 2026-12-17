@@ -1,0 +1,60 @@
+"""Serve fixed benchmark operations over a systemd-owned Unix socket."""
+import inspect
+import json
+import logging
+import socket
+import socketserver
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from . import runner
+from .rpc import MAX_MESSAGE
+
+
+def candidate(name, candidate):
+    return runner.add_candidate(name, runner.CandidateIn(**candidate))
+
+
+def runtime(maximum):
+    return runner.set_runtime(runner.RuntimeIn(max_containers=maximum))
+
+
+ACTIONS = {
+    "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
+    "runtime": runtime, "candidate": candidate, "run": runner.run_candidate,
+    "render": runner.render_project, "publish": runner.publish,
+}
+
+
+class Request(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(10)
+        try:
+            raw = self.rfile.readline(MAX_MESSAGE + 1)
+            if len(raw) > MAX_MESSAGE:
+                raise ValueError("Oversized request")
+            msg = json.loads(raw)
+            action = ACTIONS[msg["action"]]
+            params = msg["params"]
+            inspect.signature(action).bind(**params)
+        except (ValueError, KeyError, TypeError, OSError):
+            reply = {"status": 400, "error": "Invalid runner request"}
+        else:
+            try:
+                reply = {"result": action(**params)}
+            except HTTPException as error:
+                reply = {"status": error.status_code, "error": error.detail}
+            except (TypeError, ValidationError):
+                reply = {"status": 400, "error": "Invalid operation parameters"}
+            except Exception as error:
+                logging.error("Runner operation failed (%s)", type(error).__name__)
+                reply = {"status": 500, "error": "Benchmark operation failed"}
+        self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+
+if __name__ == "__main__":
+    with socketserver.ThreadingUnixStreamServer("", Request, bind_and_activate=False) as server:
+        server.socket.close()
+        server.socket = socket.socket(fileno=3)
+        server.serve_forever()
