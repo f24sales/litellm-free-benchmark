@@ -1,0 +1,80 @@
+{
+  "routes": [
+    {
+      "port": 6019,
+      "title": "litellm-free-benchmark · Orchestrator",
+      "path": "/",
+      "probe": {
+        "path": "/health",
+        "json_type": "object",
+        "json_keys": [
+          "status",
+          "running",
+          "runtime"
+        ]
+      },
+      "operations": [
+        {
+          "method": "GET",
+          "path": "/health",
+          "requires_auth": false
+        },
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{name}/candidates",
+          "requires_auth": true
+        },
+        {
+          "method": "PUT",
+          "path": "/api/runtime",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{name}/candidates/{cand}/run",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{name}/candidates/{cand}/publish",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/",
+          "requires_auth": false
+        },
+        {
+          "method": "GET",
+          "path": "/favicon.svg",
+          "requires_auth": false
+        },
+        {
+          "method": "GET",
+          "path": "/api/logs",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/api/logs/{cand}",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/api/loop",
+          "requires_auth": true
+        }
+      ]
+    }
+  ]
+}

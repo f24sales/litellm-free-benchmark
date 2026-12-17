@@ -34,3 +34,10 @@ tool events in a replaceable snapshot under `/run/benchmark-live/`.
 The web process reads that snapshot and matches its loop and log IDs.
 Prompt text, reasoning, tool output, and arbitrary shell arguments stay out
 of the snapshot. The observer can start while a benchmark is running.
+
+For Citadel publication, merge the port 6019 route from the adjacent
+`CLOUDFLARE-API_discovery.json` into the host discovery file, replacing the
+existing rule for that port and base path. Run the full Citadel scan.
+With the benchmark bearer, `GET /health` returns the active candidate's
+`log_url`. Use GET on that exact path for its run events, `GET /api/logs`
+for the latest log, or `GET /api/loop` for current loop activity.
