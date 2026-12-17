@@ -6,8 +6,10 @@ competition on free LLM routes. One container, one render at a time.
 - Projects and candidates are JSON presets (`presets/`, runtime `data/`).
 - Podman actions are an allowlist, never free shell. Mounts only below
   the project roots (workspace, pi-env read-only, git).
-- Pi command template with `%stage_txt%`: the highest stage prompt
-  from the candidate passfile, never beyond the current stage.
+- Pi exec command (`exec_command`) lives only in the project JSON,
+  set by hand on disk, never via API. `%stage_txt%` is the highest
+  stage prompt from the candidate passfile, never beyond the
+  current stage.
 - Auto commit + push of only `candidates/<candidate>` with a
   timestamp, to the private repo `f24sales/litellm-free-benchmark-private`.
   Agent workspaces may contain credentials, never public. One repo,
@@ -20,7 +22,7 @@ competition on free LLM routes. One container, one render at a time.
 
 Examples in the repo, real values local and gitignored:
 
-- `env.example` -> `.env` (host, port, bearer, pi command)
+- `env.example` -> `.env` (host, port, bearer)
 - `config.conf_example` -> `config.conf` (max containers,
   `#default-preset: 2`, we run explicitly 1; runtime value in
   `data/runtime.yaml`, changeable via WebUI)
