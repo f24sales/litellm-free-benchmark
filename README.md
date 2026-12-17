@@ -8,7 +8,7 @@ competition on free LLM routes. One container, one render at a time.
   the project roots (workspace, pi-env read-only, git).
 - Pi command template with `%stage_txt%`: the highest stage prompt
   from the candidate passfile, never beyond the current stage.
-- GitHub publish commits only `candidates/<candidate>` with a
+- Git commit (never published/pushed by the orchestrator) only `candidates/<candidate>` with a
   timestamp. One repo, no repo per candidate. `.git` stays out of
   Nextcloud.
 - FastAPI + WebUI in F24 design (#142235 / #1975D1), bearer auth,
