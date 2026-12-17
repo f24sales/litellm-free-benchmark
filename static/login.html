@@ -9,11 +9,13 @@ input{background:#0e1a29;color:#eef4fb;border:1px solid #33506f;border-radius:8p
 button{background:#1975D1;color:#fff;border:0;border-radius:8px;padding:9px 16px;cursor:pointer}</style></head>
 <body><div class="card"><h1>F24 Orchestrator</h1>
 <label>Bearer <input id="b" type="password" size="36"></label>
+<div style="margin:12px 0"><label><input id="remember" type="checkbox" checked>
+Save this login for 90 days</label></div>
 <button onclick="login()">Sign in</button></div>
 <script>
 async function login(){
   const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({bearer:document.getElementById('b').value})});
+    body:JSON.stringify({bearer:document.getElementById('b').value,remember_90d:document.getElementById('remember').checked})});
   if(r.ok) location.reload(); else alert('Unauthorized');
 }
 </script></body></html>
