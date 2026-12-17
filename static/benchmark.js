@@ -51,8 +51,73 @@ function elapsed(){
   const sec=Math.max(0,Math.floor((end-Date.parse(state.started))/1000));
   return Math.floor(sec/60)+"m "+String(sec%60).padStart(2,"0")+"s elapsed";
 }
+const actions = ["Preparing", "Running Pi", "Collecting output", "Publishing to GitHub"];
+const actionIds = ["prepare", "pi", "collect", "publish"];
+let currentRun = "", eventUrl = "", loadedEvents = "", pendingEvents = "", nextRead = 0;
+
+function renderActions(s) {
+  const panel = el("current-run");
+  panel.hidden = !s.candidate;
+  const run = JSON.stringify([s.id, s.round, s.project, s.candidate]);
+  if (currentRun !== run) {
+    currentRun = run;
+    loadedEvents = "";
+    nextRead = 0;
+    el("pi-events").textContent = "";
+  }
+  if (panel.hidden) return;
+  eventUrl = s.log_url || "";
+  el("current-run-title").textContent =
+    ["Round " + s.round + "/" + s.rounds, s.project, s.candidate, s.model].filter(Boolean).join(" · ");
+  const phase = actions.indexOf(s.phase);
+  const completed = s.status === "succeeded";
+  const stopped = ["failed", "interrupted"].includes(s.status);
+  for (const [i, id] of actionIds.entries()) {
+    let label = stopped ? "Skipped" : "Pending";
+    if (completed || i < phase) label = "Done";
+    else if (i === phase) label = stopped ? s.status : "Running";
+    el(id + "-status").textContent = label;
+  }
+  const result = s.recent?.findLast(r => r.round === s.round && r.candidate === s.candidate && r.path === s.output);
+  el("prepare-detail").textContent = [s.project, s.stage].filter(Boolean).join(" · ");
+  el("collect-detail").textContent = result ? result.files + " output files" : s.output || "Awaiting output.";
+  el("publish-detail").textContent = result ? "Commit " + result.commit : "Awaiting commit.";
+  if (stopped && s.detail && phase >= 0 && phase !== 1) el(actionIds[phase] + "-detail").textContent = s.detail;
+  refreshEvents(s);
+}
+
+async function refreshEvents(s = state) {
+  if (document.hidden || el("current-run").hidden || !el("current-run").open || !el("pi-action").open) return;
+  const view = el("pi-events");
+  if (!eventUrl) {
+    view.textContent = "Waiting for Pi to start.";
+    return;
+  }
+  const url = eventUrl;
+  const key = JSON.stringify([currentRun, url, s.status, s.phase]);
+  if (pendingEvents === key || (loadedEvents === key &&
+      (s.phase !== "Running Pi" || s.status !== "running" || Date.now() < nextRead))) return;
+  pendingEvents = key;
+  if (!view.textContent) view.textContent = "Loading events…";
+  try {
+    const data = await request(url + "?lines=100");
+    if (pendingEvents !== key || url !== eventUrl) return;
+    view.textContent = data.lines.join("\n") || "No events yet.";
+    if (s.status === "failed" && s.phase === "Running Pi" && s.detail) view.textContent += "\n" + s.detail;
+    loadedEvents = key;
+    nextRead = Date.now() + 5000;
+  } catch (error) {
+    if (pendingEvents === key && url === eventUrl) view.textContent = error.message;
+  } finally {
+    if (pendingEvents === key) pendingEvents = "";
+  }
+}
+
+for (const id of ["current-run", "pi-action"]) el(id).addEventListener("toggle", () => refreshEvents());
+document.addEventListener("visibilitychange", () => refreshEvents());
+
 function render(s) {
-  el("run-log").href=s.log_url || "/api/logs";
+  renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
