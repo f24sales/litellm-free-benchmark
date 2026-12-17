@@ -1,0 +1,13 @@
+{
+  "name": "blender",
+  "image": "localhost/blender-pi:latest",
+  "roots": {
+    "workspace": "/srv/benchmark/workspaces",
+    "pi_env": "/srv/benchmark/pi-env",
+    "git": "/srv/benchmark/litellm-free-benchmark"
+  },
+  "volumes": [],
+  "candidates": [
+    {"name": "plot_01", "plot": "plot_01", "model": "blender-mistral-large-4", "workspace": "/srv/benchmark/workspaces/workspace_plot1"}
+  ]
+}
