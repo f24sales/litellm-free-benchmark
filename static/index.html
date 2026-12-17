@@ -46,9 +46,8 @@ async function load(){
   document.getElementById('loop-projects').innerHTML=ps.map(p=>
     `<label><input type="checkbox" class="loop-project" value="${p.name}" checked> ${p.name}</label>`).join(' ');
   document.getElementById('projects').innerHTML=ps.map(p=>
-    `<h3>${p.name}</h3><table><tr><th>Candidate</th><th>Plot</th><th>Model</th><th></th></tr>`+
-    p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td>
-      <td><button onclick="run('${p.name}','${c.name}')">Start Pi</button></td></tr>`).join('')+
+    `<h3>${p.name}</h3><table><tr><th>Candidate</th><th>Plot</th><th>Model</th></tr>`+
+    p.candidates.map(c=>`<tr><td>${c.name}</td><td>${c.plot}</td><td>${c.model}</td></tr>`).join('')+
     `</table><button onclick="addCand('${p.name}')">+ new candidate</button>`).join('')||'No projects.';
 }
 async function run(p,c){await fetch(`/api/projects/${p}/candidates/${c}/run`,{method:'POST',headers:H()});load();}
