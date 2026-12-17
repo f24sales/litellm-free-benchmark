@@ -1,0 +1,7 @@
+{
+  "roots": {
+    "workspace": "/home/rafael/Nextcloud/2026/IT/AGENTIC/Benchmark",
+    "pi_env": "/home/rafael/Nextcloud/2026/IT/AGENTIC/Benchmark/pi-env",
+    "git": "/home/ubuntu/f24sales/litellm-free-benchmark-private"
+  }
+}
