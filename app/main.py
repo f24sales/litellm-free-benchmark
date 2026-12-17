@@ -209,12 +209,14 @@ def run_candidate(name: str, cand: str):
             raise HTTPException(409, "max_containers reached, one render at a time")
         container = f"blender_{cand}"
         workspace = guard_mount(proj, c.get("workspace") or f"{proj['roots']['workspace']}/workspace_{cand}")
-        pi_env = guard_mount(proj, proj["roots"]["pi_env"])
+        # Each container sees only its own env file, mounted read-only.
+        pi_env = guard_mount(proj, c.get("pi_env") or
+                             f"{proj['roots']['pi_env']}/{cand}.env")
         stage_txt = highest_stage_txt(workspace)
         cmd = proj["exec_command"].replace("%stage_txt%", stage_txt.replace('"', "'"))
         args = ["run", "-d", "--replace", "--name", container,
                 "-v", f"{workspace}:/workspace:Z",
-                "-v", f"{pi_env}:/pi-env:ro,Z",
+                "-v", f"{pi_env}:/pi-env/.env:ro,Z",
                 "-e", f"PI_MODEL={c['model']}",
                 proj["image"], "sleep", "infinity"]
         r = podman(args)
