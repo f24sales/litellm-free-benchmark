@@ -21,7 +21,13 @@ def main():
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     ensure_runner(podman, plan, cidfile=cidfile)
     container = cidfile.read_text().strip()
-    return subprocess.run(pi_command(podman, container, plan[4])).returncode
+    try:
+        code = subprocess.run(pi_command(podman, container, plan[4])).returncode
+    finally:
+        # Reap conmon before the user manager waits for the service cgroup.
+        # ExecStopPost remains responsible if this process is interrupted.
+        cleanup = subprocess.run([podman, "rm", "--force", "--ignore", container], timeout=60)
+    return code or cleanup.returncode
 
 
 if __name__ == "__main__":

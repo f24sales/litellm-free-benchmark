@@ -39,6 +39,11 @@ def health():
     return call("health")
 
 
+@app.get("/api/logs", dependencies=[Depends(auth)])
+def latest_log(lines: int = 100):
+    return call("log", lines=lines)
+
+
 @app.get("/api/logs/{cand}", dependencies=[Depends(auth)])
 def run_log(cand: str, lines: int = 100):
     return call("log", cand=cand, lines=lines)

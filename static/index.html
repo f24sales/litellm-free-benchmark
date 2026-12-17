@@ -10,7 +10,7 @@
 <button id="start" disabled>Start loop</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
 <section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><span id="wheel" class="wheel" hidden></span><strong id="phase">Connecting…</strong></div>
 <p id="step"></p><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
-<p id="detail" role="status"></p><p id="network" role="alert"></p><div id="results"></div></section></div>
+<p id="detail" role="status"></p><p id="network" role="alert"></p><p><a id="run-log" href="/api/logs">Run events (JSON)</a></p><div id="results"></div></section></div>
 <details class="settings panel"><summary>Runner settings</summary><div class="controls"><label>Maximum containers <select id="maxc"><option>1</option><option>2</option></select></label><button type="button" class="secondary" id="save">Save</button></div>
 <details><summary>Add a candidate</summary><form id="candidate-form" class="candidate-fields"><label>Project<select id="candidate-project"></select></label><label>Candidate ID<input name="name" required></label><label>Model route<input name="model" required></label><label>Workspace path<input name="workspace" required></label><button class="secondary">Add candidate</button></form></details><p id="settings-message" role="status"></p></details>
 </main></body></html>

@@ -42,7 +42,7 @@ class LoopTests(unittest.TestCase):
                  patch.object(loops.runner, "load_project", return_value=project), \
                  patch.object(loops.results, "private_repo", return_value=repo), \
                  patch.object(loops.runner, "start_candidate", return_value=(
-                    {"stage":"stage1.txt","started":loops.now()}, Process())):
+                    {"stage":"stage1.txt","started":loops.now(),"log":"demo.log"}, Process())):
                 with self.assertRaises(HTTPException): loops.start(1, [])
                 initial = loops.start(1, ["demo"])
                 self.assertEqual(initial["total"], 1)

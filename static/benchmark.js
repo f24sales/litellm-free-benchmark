@@ -52,6 +52,7 @@ function elapsed(){
   return Math.floor(sec/60)+"m "+String(sec%60).padStart(2,"0")+"s elapsed";
 }
 function render(s) {
+  el("run-log").href=s.log_url || "/api/logs";
   state=s; const running=s.status==="running", idle=s.status==="idle";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";

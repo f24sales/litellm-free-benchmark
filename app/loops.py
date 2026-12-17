@@ -82,15 +82,16 @@ def _execute(state, candidates):
             for project, candidate in candidates:
                 name, cand = project["name"], candidate["name"]
                 update(round=iteration, project=name, candidate=cand, model=candidate["model"],
-                       phase="Preparing", step_started=now(), stage=None, output=None)
+                       phase="Preparing", step_started=now(), stage=None, output=None, log_url=None)
                 repo = results.private_repo(project)
                 workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
                 before = results.inventory(workspace)
                 started, proc = runner.start_candidate(name, cand)
-                update(phase="Running Pi", stage=started["stage"])
+                update(phase="Running Pi", stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()
                 if code:
-                    raise HTTPException(502, f"Pi or container cleanup exited with code {code}.")
+                    detail = runner.model_error(runner.DATA / "logs" / started["log"])
+                    raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
                 update(phase="Collecting output")
                 run_id = f"{state['id']}-{iteration:03d}"
                 meta = dict(project=name, candidate=cand, model=candidate["model"], stage=started["stage"],

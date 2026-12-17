@@ -115,30 +115,58 @@ def health():
     running = [{"candidate": k, "container": v["container"],
                 "started": v["started"].isoformat(),
                 "duration_s": int((now - v["started"]).total_seconds()),
-                "log": Path(v["log"]).name}
+                "log": Path(v["log"]).name, "log_url": "/api/logs/" + Path(v["log"]).name}
                for k, v in _running.items() if v["proc"].poll() is None]
     return {"status": "ready", "running": running, "runtime": runtime()}
 
 
-def run_log(cand: str, lines: int = 100):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", cand):
-        raise HTTPException(400, "bad candidate")
-    # Agent stdout is private. Only runner-generated events cross this boundary.
+def model_error(log):
+    # Return only recognized status codes, never raw model output or prompts.
+    if log is None or not log.is_file():
+        return None
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 4096))
+        tail = stream.read(4096)
+    for line in reversed(tail.splitlines()):
+        match = re.fullmatch(rb'([45][0-9]{2}) "Upstream rejected request"', line.strip())
+        if match:
+            status = match[1].decode()
+            return ("Model request rate-limited (HTTP 429)." if status == "429"
+                    else f"Model request rejected (HTTP {status}).")
+    return None
+
+
+def run_log(cand=None, lines: int = 100):
     logdir = DATA / "logs"
-    events = sorted(logdir.glob(f"{cand}-*.event")) if logdir.is_dir() else []
+    if cand is None:
+        events = sorted(logdir.glob("*.event"), key=lambda p: p.stat().st_mtime_ns)
+    elif re.fullmatch(r"[a-zA-Z0-9_-]+", cand):
+        events = sorted(logdir.glob(f"{cand}-*.event"))
+        if not events and not any(c["name"] == cand for p in list_projects() for c in p["candidates"]):
+            raise HTTPException(404, "Unknown candidate")
+    elif re.fullmatch(r"[a-zA-Z0-9_-]+-[0-9]{8}T[0-9]{6}Z\.(log|event)", cand):
+        event = (logdir / cand).with_suffix(".event")
+        if not event.is_file():
+            raise HTTPException(404, "Unknown run log")
+        events = [event]
+    else:
+        raise HTTPException(400, "Invalid candidate or run log name")
     if not events:
-        raise HTTPException(404, "No run events for candidate")
-    lines = max(1, min(200, int(lines)))
+        return {"candidate": cand, "log": None, "lines": []}
+    latest = events[-1]
+    limit = max(1, min(200, int(lines)))
     entries = []
-    for path in events[-lines:]:
+    for path in (events[-limit:] if cand and "." not in cand else [latest]):
         entries.extend(path.read_text().splitlines())
-    return {"candidate": cand, "log": events[-1].name, "lines": entries[-lines:]}
+    return {"candidate": latest.stem.rsplit("-", 1)[0], "log": latest.name, "lines": entries[-limit:]}
 
 
 def record_completion(proc, event):
     code = proc.wait()
+    detail = model_error(event.with_suffix(".log")) if code else None
     with event.open("a") as stream:
-        stream.write(f"{datetime.now(timezone.utc).isoformat()} finished (exit {code})\n")
+        stamp = datetime.now(timezone.utc).isoformat()
+        stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
 
 def public_project(project):
@@ -245,7 +273,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
                           "log": str(logpath), "container": container}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "stage": stage.name, "started": started}, proc
+    return {"candidate": cand, "container": container, "stage": stage.name, "started": started, "log": logpath.name}, proc
 
 
 def publish(name: str, cand: str):
