@@ -10,7 +10,7 @@ python3 -m venv venv
 venv/bin/pip install -q -r requirements.txt
 
 # config.sh generates .env / config.conf from the examples
-if [ -x ./config.sh ]; then
+if [ -f ./config.sh ]; then
   bash ./config.sh
 else
   echo "config.sh missing - hardlink it from SCRIPTS/safrano9999/config/config.sh" >&2
