@@ -20,7 +20,9 @@ from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
-PROJECTS = DATA / "projects"
+# Projects live in a mount bind on disk, placed there by hand.
+# The API only reads them, it never creates projects.
+PROJECTS = Path(os.environ.get("ORCHESTRATOR_PROJECTS", DATA / "projects"))
 RUNTIME = DATA / "runtime.yaml"
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
 # Guardrail: the podman exec command lives only in the project JSON,
@@ -140,15 +142,6 @@ def run_log(cand: str, lines: int = 100):
 def list_projects():
     PROJECTS.mkdir(parents=True, exist_ok=True)
     return [json.loads(p.read_text()) for p in sorted(PROJECTS.glob("*.json"))]
-
-
-@app.post("/api/projects", dependencies=[Depends(auth)])
-def create_project(proj: ProjectIn):
-    data = proj.model_dump()
-    for v in data["volumes"]:
-        guard_mount(data, v["source"])
-    save_project(data)
-    return data
 
 
 @app.post("/api/projects/{name}/candidates", dependencies=[Depends(auth)])
