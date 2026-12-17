@@ -22,10 +22,9 @@ def child(root, value):
     return path
 
 
-def select_stage(workspace, plot):
-    matches = sorted(workspace.rglob("passfile.json"))
-    scoped = [p for p in matches if p.parent.name == plot]
-    selected = scoped or matches
+def select_stage(workspace, candidate):
+    names = {candidate["name"], candidate["plot"]}
+    selected = [path for path in workspace.rglob("passfile.json") if path.parent.name in names]
     if len(selected) != 1:
         raise HTTPException(409, "Expected one passfile for this plot")
     pf = selected[0].resolve()
@@ -53,14 +52,14 @@ def prepare(root, project, candidate):
         raise HTTPException(409, "Candidate environment or workspace is missing")
     if env.stat().st_mode & 0o077:
         raise HTTPException(409, "Candidate credentials must be private")
-    stage = select_stage(workspace, candidate["plot"])
+    stage = select_stage(workspace, candidate)
     config = dict(line.split("=", 1) for line in env.read_text().splitlines()
                   if line.strip() and not line.lstrip().startswith("#"))
     provider = config["PI_PROVIDER_ALIAS"]
     model = candidate["model"]
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
-            "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
+            "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])
@@ -68,18 +67,16 @@ def prepare(root, project, candidate):
     if model not in {row["id"] for row in models}:
         raise HTTPException(409, "Candidate model is missing from its Pi catalog")
     args.extend(profile["options"])
-    if provider == "litellm-free":
-        expected = f"{catalog}:/home/builder/.pi/agent/models.json:ro"
-        if profile.get("catalog_mount") != expected:
-            raise HTTPException(409, "Missing read-only Pi catalog mount")
-        args.extend(["-v", expected])
+    model_mount = f"{catalog}:/home/builder/.pi/agent/models.json:ro"
+    if profile.get("catalog_mount", model_mount) != model_mount:
+        raise HTTPException(409, "Pi catalog mount differs from the installed model file")
+    args.extend(["-v", model_mount])
     args.append(project["image"])
     owner = project["name"] + "/" + name
-    digest = hashlib.sha256(json.dumps(args).encode() + env.read_bytes()).hexdigest()
-    if provider == "litellm-free":
-        # Atomic catalog replacements require a fresh single-file bind at the next run.
-        stat = catalog.stat()
-        digest = hashlib.sha256(f"{digest}:{stat.st_dev}:{stat.st_ino}".encode()).hexdigest()
+    # Podman captures the inode of a single-file bind when creating the container.
+    stat = catalog.stat()
+    digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino]).encode()
+                            + env.read_bytes()).hexdigest()
     argv = shlex.split(project["exec_command"])
     if argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model, "--print", stage.read_text()]

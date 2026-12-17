@@ -203,6 +203,7 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
         with open(logpath, "ab") as logfile:
             proc = subprocess.Popen(
                 [PODMAN, "exec", "--user", "builder", "-e", "HOME=/home/builder",
+                 "-e", "PI_CODING_AGENT_DIR=/home/builder/.pi/agent",
                  "--workdir", "/workspace", container, "flock", "-n",
                  "/tmp/benchmark-pi-run.lock", *argv],
                 stdout=logfile, stderr=subprocess.STDOUT)
