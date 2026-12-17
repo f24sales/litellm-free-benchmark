@@ -1,0 +1,15 @@
+[Unit]
+Description=litellm-free-benchmark orchestrator
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/benchmark/litellm-free-benchmark
+EnvironmentFile=/srv/benchmark/litellm-free-benchmark/.env
+ExecStart=/srv/benchmark/litellm-free-benchmark/venv/bin/uvicorn app.main:app --host ${ORCHESTRATOR_HOST} --port ${ORCHESTRATOR_PORT}
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
