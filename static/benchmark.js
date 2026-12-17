@@ -116,7 +116,36 @@ async function refreshEvents(s = state) {
 for (const id of ["current-run", "pi-action"]) el(id).addEventListener("toggle", () => refreshEvents());
 document.addEventListener("visibilitychange", () => refreshEvents());
 
+let lastActivity = "";
+function renderLive(s) {
+  const panel = el("live-activity");
+  panel.hidden = s.status !== "running" || s.phase !== "Running Pi";
+  if (panel.hidden) return;
+  const events = s.live_events || [];
+  const signature = JSON.stringify([s.id, s.log_url, events]);
+  const last = events.at(-1);
+  if (last) {
+    const age = Math.max(0, Math.floor((Date.now() - Date.parse(last.at)) / 1000));
+    el("live-age").textContent = age < 60 ? "Last event " + age + "s ago" : "Last event " + Math.floor(age / 60) + "m ago";
+  } else {
+    el("live-age").textContent = "";
+  }
+  if (signature === lastActivity) return;
+  lastActivity = signature;
+  const labels = events.map(event => {
+    const time = new Date(event.at).toISOString().slice(11, 19);
+    return time + " UTC · " + event.action + " · " + event.status;
+  }).reverse();
+  el("live-latest").textContent = labels.shift() || "Waiting for a tool event…";
+  el("live-list").replaceChildren(...labels.map(label => {
+    const row = document.createElement("li");
+    row.textContent = label;
+    return row;
+  }));
+}
+
 function render(s) {
+  renderLive(s);
   renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
   el("wheel").hidden=!(running||submitting);

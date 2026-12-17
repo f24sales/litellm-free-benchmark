@@ -1,0 +1,20 @@
+[Unit]
+Description=Current Pi benchmark activity
+
+[Service]
+User=ubuntu
+Group=benchmark-web
+WorkingDirectory=/home/ubuntu/f24sales/litellm-free-benchmark
+ExecStart=/usr/bin/python3 -m app.live_activity
+RuntimeDirectory=benchmark-live
+RuntimeDirectoryMode=0750
+UMask=0027
+Environment=PYTHONDONTWRITEBYTECODE=1
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

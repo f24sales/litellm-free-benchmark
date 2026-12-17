@@ -1,0 +1,177 @@
+"""Publish a rolling, sanitized view of tool activity for the current Pi run."""
+from collections import deque
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+STATE = ROOT / "data/last-loop.json"
+SNAPSHOT = Path("/run/benchmark-live/activity.json")
+PROGRAMS = {"bash", "blender", "cat", "cd", "cp", "find", "git", "grep", "head", "ls", "mkdir",
+            "mv", "pwd", "python", "python3", "rg", "sed", "tail", "wc"}
+FLAGS = {"--version", "--background", "--python", "-b", "-P", "-l", "-la", "-al", "-lh",
+         "-lah", "-n", "-c", "-i", "-r", "-f"}
+FILE = re.compile(r"(?:[\w.-]+/)*[\w.-]{1,80}\.(?:py|blend|txt|md|json|html|png|csv|svg)")
+SENSITIVE = re.compile(r"(?:auth|secret|token|key|password|credential|\.env)", re.I)
+
+
+def public_path(value):
+    if not isinstance(value, str) or len(value) > 160 or SENSITIVE.search(value):
+        return None
+    if value in (".", "/workspace", "/workspace/"):
+        return value
+    relative = value.removeprefix("/workspace/").removeprefix("./")
+    if FILE.fullmatch(relative) and all(not p.startswith(".") for p in relative.split("/")):
+        return value
+    return None
+
+
+def command_label(command):
+    """Show recognized invocations and safe arguments only. Never echo arbitrary literals."""
+    if not isinstance(command, str) or not command.strip():
+        return "Shell command"
+    stages = []
+    for part in re.split(r"\s*\|\s*", command.strip().splitlines()[0])[:4]:
+        words = part.split()
+        if not words or words[0] not in PROGRAMS:
+            stages.append("…")
+            break
+        public = [words[0]]
+        for word in words[1:12]:
+            if word in FLAGS or re.fullmatch(r"-?\d{1,4}", word) or public_path(word):
+                public.append(word)
+            else:
+                public.append("…")
+                break
+        stages.append(" ".join(public))
+    label = " | ".join(stages)
+    return label if label != "…" else "Shell command"
+
+
+def tool_label(call):
+    name = call.get("name")
+    args = call.get("arguments") or {}
+    if not isinstance(args, dict):
+        return "Tool call"
+    if name == "bash":
+        return command_label(args.get("command"))
+    if name in ("write", "edit", "read", "find", "grep", "ls"):
+        path = public_path(args.get("path"))
+        return f"{name} {path}" if path else name
+    return "Tool call"
+
+
+class Activity:
+    def __init__(self):
+        self.events = deque(maxlen=12)
+        self.pending = {}
+        self.offset = 0
+
+    def consume(self, entry):
+        message = entry.get("message") or {}
+        stamp = entry.get("timestamp")
+        if not isinstance(stamp, str):
+            return
+        try:
+            when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                return
+        except ValueError:
+            return
+        role = message.get("role")
+        if role == "assistant":
+            for call in message.get("content", []):
+                if not isinstance(call, dict) or call.get("type") != "toolCall":
+                    continue
+                label = tool_label(call)
+                self.pending[call.get("id")] = label
+                self.events.append(dict(at=when.isoformat(), action=label, status="requested"))
+        elif role == "toolResult":
+            label = self.pending.pop(message.get("toolCallId"), "Tool call")
+            self.events.append(dict(at=when.isoformat(), action=label,
+                                    status="failed" if message.get("isError") else "completed"))
+
+    def read_new(self, session):
+        with session.open("rb") as stream:
+            stream.seek(self.offset)
+            for raw in stream:
+                if not raw.endswith(b"\n"):
+                    break
+                self.offset = stream.tell()
+                if len(raw) > 8_000_000:
+                    continue
+                try:
+                    self.consume(json.loads(raw))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+
+
+def session_for(state, started):
+    project, candidate, stage = (state[k] for k in ("project", "candidate", "stage"))
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", s) for s in (project, candidate)) or not re.fullmatch(r"stage\d+\.txt", stage):
+        return None
+    profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
+    profile = profiles[candidate]
+    mount = next((v.split(":")[0] for v in profile["options"]
+                  if isinstance(v, str) and v.split(":")[1:2] == ["/home/builder/.pi/agent"]), None)
+    if not mount or not Path(mount).is_absolute():
+        return None
+    prompt = (Path(profile["workspace"]) / stage).read_text().strip()
+    folder = Path(mount) / "sessions/--workspace--"
+    for path in sorted(folder.glob("*.jsonl"), reverse=True):
+        if path.is_symlink() or path.stat().st_mtime < started.timestamp():
+            continue
+        with path.open("rb") as stream:
+            header = json.loads(stream.readline(8192))
+            if header.get("type") != "session" or header.get("cwd") != "/workspace":
+                continue
+            created = datetime.fromisoformat(header["timestamp"].replace("Z", "+00:00"))
+            if not 0 <= (created - started).total_seconds() <= 300:
+                continue
+            for _ in range(24):
+                line = stream.readline(512_000)
+                if not line:
+                    break
+                msg = json.loads(line).get("message") or {}
+                if msg.get("role") == "user":
+                    body = msg.get("content", "")
+                    text = body if isinstance(body, str) else "".join(x.get("text", "") for x in body if isinstance(x, dict))
+                    if text.strip() == prompt:
+                        return path
+                    break
+    return None
+
+
+def main():
+    key = session = published = None
+    activity = Activity()
+    while True:
+        try:
+            state = json.loads(STATE.read_bytes())
+            active = state.get("status") == "running" and state.get("phase") == "Running Pi"
+            current = (state["id"], state.get("log_url")) if active else None
+            if current != key:
+                key, session, activity = current, None, Activity()
+            if key and key[1]:
+                if session is None:
+                    stamp = key[1].rsplit("-", 1)[-1]
+                    started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
+                    session = session_for(state, started)
+                if session:
+                    activity.read_new(session)
+            payload = dict(loop=key[0], log=key[1], events=list(activity.events)) if key else {}
+            if payload != published:
+                temp = SNAPSHOT.with_suffix(".tmp")
+                temp.write_text(json.dumps(payload))
+                os.replace(temp, SNAPSHOT)
+                published = payload
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,5 @@
 """Authenticated web frontend for the local benchmark runner."""
+import json
 import os
 from pathlib import Path
 
@@ -82,7 +83,15 @@ class LoopIn(BaseModel):
 
 @app.get("/api/loop", dependencies=[Depends(auth)])
 def loop_status():
-    return call("loopStatus")
+    state = call("loopStatus")
+    if state.get("status") == "running" and state.get("phase") == "Running Pi":
+        try:
+            snapshot = json.loads(Path("/run/benchmark-live/activity.json").read_bytes())
+            if snapshot.get("loop") == state["id"] and snapshot.get("log") == state.get("log_url"):
+                state["live_events"] = snapshot.get("events", [])
+        except (OSError, ValueError):
+            pass
+    return state
 
 
 @app.post("/api/loop", status_code=202, dependencies=[Depends(auth)])

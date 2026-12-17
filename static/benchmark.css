@@ -11,3 +11,9 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #current-run details { margin: .6rem 0 0 .75rem; border-left: 2px solid var(--line); padding-left: .75rem; }
 #current-run p, #pi-events { margin: .5rem 0; }
 #pi-events { max-height: 18rem; overflow: auto; white-space: pre-wrap; font-size: .9rem; }
+
+#live-activity { border-block: 1px solid var(--line); margin-block: 1rem; padding-block: .75rem; }
+#live-activity h3 { margin: 0; font-size: 1rem; }
+#live-latest { font-weight: 650; overflow-wrap: anywhere; }
+#live-list { list-style: none; padding: 0; max-height: 9rem; overflow: auto; font-size: .88rem; color: var(--muted); }
+#live-list li { padding-block: .18rem; overflow-wrap: anywhere; }

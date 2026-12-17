@@ -26,3 +26,11 @@ Plot 1 uses the separate `~/data/pi-profiles/mistral/` profile.
 An authenticated POST to
 `/api/projects/<project>/candidates/<candidate>/run?dry_run=true`
 checks the stage and model before starting any work.
+
+Enable `litellm-free-benchmark-live.service` alongside the web service for
+live Pi tool activity. The observer follows the workspace session matching
+the candidate's start time and stage prompt. It keeps the latest twelve
+tool events in a replaceable snapshot under `/run/benchmark-live/`.
+The web process reads that snapshot and matches its loop and log IDs.
+Prompt text, reasoning, tool output, and arbitrary shell arguments stay out
+of the snapshot. The observer can start while a benchmark is running.
