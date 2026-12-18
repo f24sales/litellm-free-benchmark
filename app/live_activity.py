@@ -239,7 +239,8 @@ def vibe_journal(state, started):
         journal = root / "unified" / session / "journal"
         if root.is_absolute() and journal.resolve().is_relative_to(root.resolve()) and any(
                 p.stat().st_mtime >= started.timestamp() for p in journal.glob("*.jsonl") if not p.is_symlink()):
-            matches.append(journal)
+            if not any(journal.samefile(existing) for existing in matches):
+                matches.append(journal)
     return matches[0] if len(matches) == 1 else None
 
 
