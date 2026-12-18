@@ -25,6 +25,11 @@
           "requires_auth": true
         },
         {
+          "method": "GET",
+          "path": "/api/projects/{name}/plot-options",
+          "requires_auth": true
+        },
+        {
           "method": "POST",
           "path": "/api/projects",
           "requires_auth": true
