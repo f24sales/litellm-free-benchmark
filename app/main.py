@@ -2,6 +2,8 @@
 from hashlib import sha256
 import json
 import os
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -12,11 +14,22 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
+from . import mode_handoff
 from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
-app = FastAPI(title="litellm-free-benchmark orchestrator")
+@asynccontextmanager
+async def lifespan(app):
+    stop = threading.Event()
+    threading.Thread(target=mode_handoff.watch, args=(stop,), daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="litellm-free-benchmark orchestrator", lifespan=lifespan)
 
 
 def auth(request: Request, authorization: str = Header(default="")):
@@ -122,11 +135,16 @@ def publish(name: str, cand: str):
 class ModeIn(BaseModel):
     loop_id: str
     mode: Literal["loop", "once", "infinite"]
-    runs: int
+    runs: int = Field(ge=1, le=100)
+    remaining: bool = False
 
 
 @app.put("/api/loop/mode", dependencies=[Depends(auth)])
 def change_loop_mode(body: ModeIn):
+    state = call("loopStatus")
+    if mode_handoff.supported(state):
+        turns = body.runs if body.remaining else max(0, body.runs - 1)
+        return mode_handoff.choose(body.loop_id, body.mode, turns)
     return call("changeMode", **body.model_dump())
 
 
@@ -149,7 +167,7 @@ def loop_status():
                 state["live_events"] = snapshot.get("events", [])
         except (OSError, ValueError):
             pass
-    return state
+    return mode_handoff.view(state)
 
 
 @app.post("/api/loop", status_code=202, dependencies=[Depends(auth)])
@@ -158,6 +176,11 @@ def loop(body: LoopIn):
     podman run then commit+push on exit 0 (checkbox, default on)."""
     if body.runs < 1 or body.runs > 100:
         raise HTTPException(400, "runs must be 1..100")
+    if mode_handoff.pending():
+        try:
+            mode_handoff.reconcile()
+        except HTTPException as error:
+            raise HTTPException(409, "The selected continuation is being applied") from error
     return call("loop", **({"mode": body.mode} if body.mode != "loop" else {}), **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
 
 

@@ -49,3 +49,38 @@ def test_switch_modes_and_reload_stage_before_each_run(tmp_path):
         assert stages == [2, 4, 4]
         assert loops.status()["completed"] == 3
         assert loops.status()["status"] == "succeeded"
+
+
+def test_mode_saved_during_old_run_applies_once_after_success(tmp_path):
+    from app import mode_handoff as handoff
+
+    state = dict(id="old", status="running", total=1, project="demo", candidate="plot")
+    calls = []
+
+    def rpc(action, **params):
+        if action == "loopStatus":
+            return state.copy()
+        calls.append((action, params))
+
+    with patch.object(handoff, "_intent", tmp_path / "mode.json"), patch.object(handoff, "call", rpc):
+        assert handoff.choose("old", "infinite", 0)["total"] is None
+        assert handoff.choose("old", "once", 0)["total"] == 1
+        assert handoff.choose("old", "loop", 3)["total"] == 4
+        handoff.reconcile()
+        assert calls == []
+        state["status"] = "succeeded"
+        handoff.reconcile()
+        handoff.reconcile()
+        assert calls == [("continueCompleted", dict(loop_id="old", mode="loop", turns=3))]
+
+
+def test_cancelled_run_has_no_continuation(tmp_path):
+    from app import mode_handoff as handoff
+
+    state = dict(id="old", status="running", total=1, project="demo", candidate="plot")
+    with patch.object(handoff, "_intent", tmp_path / "mode.json"), patch.object(handoff, "call", return_value=state) as rpc:
+        handoff.choose("old", "infinite", 0)
+        state["status"] = "cancelled"
+        handoff.reconcile()
+        assert handoff.pending() is None
+        assert all(args[0] == "loopStatus" for args, _ in rpc.call_args_list)

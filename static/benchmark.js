@@ -36,6 +36,7 @@ function plan() {
   const total=selectedMode === "once" ? 1 : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
+  if (state.status === "running") el("plan").textContent = "Choose how to continue after the current run." ;
   for (const button of document.querySelectorAll("[data-run-mode]")) {
     button.setAttribute("aria-pressed", String(button.dataset.runMode === selectedMode));
     button.disabled = !synced || submitting || (state.status === "running" && (!state.mode || !!state.cancelling));
@@ -363,7 +364,7 @@ for (const button of document.querySelectorAll("[data-run-mode]")) {
     const mode = button.dataset.runMode;
     if (state.status !== "running") { selectedMode = mode; plan(); return; }
     try {
-      render(await request("/api/loop/mode", "PUT", {loop_id:state.id, mode, runs:el("rounds").valueAsNumber}));
+      render(await request("/api/loop/mode", "PUT", {loop_id:state.id, mode, runs:mode === "loop" ? el("rounds").valueAsNumber : 1, remaining:true}));
     } catch (error) { el("selection-error").textContent = error.message; }
   };
 }
@@ -479,13 +480,14 @@ function render(s) {
   renderLive(s);
   renderActions(s);
   if (s.status === "running" && s.mode) {
-    if (s.id !== state.id || state.status !== "running") el("rounds").value = s.rounds;
+    if (s.id !== state.id || state.status !== "running")
+      el("rounds").value = Math.max(1, Math.min(100, (s.total || 0) - (s.position || 0)));
     selectedMode = s.mode;
   }
   state=s; const running=s.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
-  if (running && !s.mode && synced) el("network").textContent = "Run mode controls become available after the current loop finishes.";
+  el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-controls").hidden = !running || upgrading;
   el("cancel-loop").disabled = s.cancelling === "loop";
@@ -496,6 +498,10 @@ function render(s) {
   el("step").textContent=s.candidate?["Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
   const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
   el("count").textContent=s.mode === "infinite" ? s.completed+" candidate runs complete" : s.total?s.completed+" / "+s.total+" candidate runs complete":"";
+  if (running && s.mode) {
+    const remaining = s.mode === "infinite" ? "∞" : Math.max(0, s.total - (s.position || 0));
+    el("count").textContent = s.completed + " completed · " + remaining + " remaining after this run";
+  }
   el("elapsed").textContent=elapsed();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
   const results=el("results");results.replaceChildren();

@@ -80,13 +80,37 @@ def cancel(loop_id, scope, log_url=None):
         return state
 
 
-def change_mode(loop_id, mode, runs):
+def change_mode(loop_id, mode, runs, remaining=False):
     with _guard:
         state = _read()
         if not _active or state.get("id") != loop_id or state["status"] != "running" or _cancel_loop:
             raise HTTPException(409, "Loop is no longer available")
         set_mode(state, mode, runs)
+        if remaining and mode == "loop":
+            state["total"] = max(1, state.get("position", 0)) + runs
+            state["rounds"] = (state["total"] + state["queue_size"] - 1) // state["queue_size"]
         _save(state)
+        return state
+
+
+def continue_completed(loop_id, mode, turns):
+    """Continue the last single-candidate run only after its successful commit."""
+    global _active, _cancel_loop, _cancel_candidate
+    with _guard:
+        state = _read()
+        if (state.get("id") != loop_id or state.get("status") != "succeeded"
+                or state.get("completed") != 1 or state.get("total") != 1
+                or "mode" in state or _active):
+            raise HTTPException(409, "Completed run has changed")
+        if mode not in ("loop", "infinite") or type(turns) is not int or not 0 <= turns <= 100:
+            raise HTTPException(400, "Invalid continuation")
+        queue = [(state["project"], state["candidate"])]
+        state.pop("finished", None)
+        state.update(status="running", phase="Queued", mode=mode, queue_size=1,
+                     rounds=1 + turns, total=None if mode == "infinite" else 1 + turns)
+        _save(state)
+        _active, _cancel_loop, _cancel_candidate = True, False, False
+        threading.Thread(target=_execute, args=(copy.deepcopy(state), queue, 1), daemon=True).start()
         return state
 
 
@@ -149,7 +173,7 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
         return state
 
 
-def _execute(state, candidates):
+def _execute(state, candidates, position=0):
     global _active, _cancel_loop, _cancel_candidate
     def update(**fields):
         with _guard:
@@ -159,7 +183,6 @@ def _execute(state, candidates):
             state.update(fields)
             _save(state)
     try:
-        position = 0
         while True:
             with _guard:
                 state.update(_read())

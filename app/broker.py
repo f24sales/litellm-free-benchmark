@@ -86,7 +86,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
 
 ACTIONS = {
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
-    "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
+    "continueCompleted": loops.continue_completed, "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
     "runtime": runtime, "candidate": candidate, "run": runner.run_candidate,
