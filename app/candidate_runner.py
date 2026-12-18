@@ -2,7 +2,6 @@
 import hashlib
 import os
 import shutil
-import tomllib
 import tempfile
 from uuid import UUID, uuid5, NAMESPACE_URL
 import json
@@ -99,13 +98,7 @@ def area_path(root, project, candidate):
     return root / "data" / "areas" / safe_id(project["name"]) / safe_id(candidate.get("plot") or candidate["name"])
 
 
-def image_models(profile, provider, platform):
-    if platform == "vibe":
-        config = profile.get("vibe_config")
-        if not config or not Path(config).is_file():
-            return []
-        rows = tomllib.loads(Path(config).read_text()).get("models", [])
-        return sorted({row["name"] for row in rows if row.get("provider") == provider}, key=str.casefold)
+def api_models(profile, provider):
     rows = json.loads(Path(profile["models"]).read_bytes())["providers"][provider]["models"]
     return sorted({row["id"] for row in rows}, key=str.casefold)
 
@@ -132,7 +125,7 @@ def profile_access(profile, provider, platform):
         elif key == "litellm_api" or key in profile.get("key_files", {}):
             if key != "litellm_api" and not Path(profile["key_files"][key]).is_file():
                 continue
-            option["models"] = image_models(profile, provider, platform)
+            option["models"] = api_models(profile, provider)
         elif platform == "pi" and definition.get("provider"):
             auth_file = catalog.with_name("auth.json")
             if not auth_file.is_file() or auth_file.is_symlink():

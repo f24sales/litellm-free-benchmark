@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from .candidate_runner import profile_access, image_models, safe_id, stage_files
+from .candidate_runner import profile_access, api_models, safe_id, stage_files
 
 Effort = Literal["low", "medium", "high"]
 
@@ -47,7 +47,7 @@ def catalog(root, profile, name):
     lines = (root / "pi-env" / (safe_id(name) + ".env")).read_text().splitlines()
     env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#") and "=" in line)
     provider = env["PI_PROVIDER_ALIAS"].strip('"\'')
-    return env, image_models(profile, provider, "pi")
+    return env, api_models(profile, provider)
 
 
 def choices(root, project):
@@ -60,8 +60,7 @@ def choices(root, project):
             images = {"pi": project["image"]}
             available = {"pi": models}
             if installed[name].get("vibe_image"):
-                provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
-                available["vibe"] = image_models(installed[name], provider, "vibe")
+                available["vibe"] = models
                 images["vibe"] = installed[name]["vibe_image"]
             provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
             access = {agent: profile_access(installed[name], provider, agent) for agent in available}
