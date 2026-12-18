@@ -57,17 +57,16 @@ function stageControls() {
       const label = document.createElement("span");
       label.textContent = candidate.name + " · Stage " + candidate.stage;
       row.append(label);
-      for (const [symbol, direction] of [["−", -1], ["+", 1], ["Reset session", 0]]) {
+      for (const [symbol, direction] of [["−", -1], ["+", 1]]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "secondary";
         button.textContent = symbol;
         const next = project.stages[project.stages.indexOf(candidate.stage) + direction];
-        button.disabled = !synced || state.status === "running" || (direction ? next === undefined : !candidate.session_volume);
+        button.disabled = !synced || state.status === "running" || next === undefined;
         button.onclick = async () => {
           try {
-            if (direction) await request(base + "/stage", "PUT", {stage: next});
-            else if (confirm("Reset the saved Pi session for " + candidate.name + "?")) await request(base + "/session/reset", "POST");
+            await request(base + "/stage", "PUT", {stage: next});
             await loadProjects();
             stageKey = "";
             render(state);
