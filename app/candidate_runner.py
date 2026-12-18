@@ -3,6 +3,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+from uuid import UUID, uuid5, NAMESPACE_URL
 import json
 import re
 import shlex
@@ -124,7 +125,8 @@ def prepare(root, project, candidate):
     provider = config["PI_PROVIDER_ALIAS"]
     stage_key = stage.stem.removeprefix("stage")
     model = candidate.get("stage_model", {}).get(stage_key, candidate["model"])
-    if candidate.get("stage_platform", {}).get(stage_key, "pi") != "pi":
+    platform = candidate.get("stage_platform", {}).get(stage_key, "pi")
+    if platform not in ("pi", "vibe"):
         raise HTTPException(409, "Unsupported stage platform")
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
@@ -160,14 +162,29 @@ def prepare(root, project, candidate):
     if profile.get("catalog_mount", model_mount) != model_mount:
         raise HTTPException(409, "Pi catalog mount differs from the installed model file")
     args.extend(["-v", model_mount])
-    args.append(project["image"])
+    image = project["image"]
+    if platform == "vibe":
+        image = profile.get("vibe_image")
+        if not image:
+            raise HTTPException(409, "No Vibe image installed for this profile")
+        volume_name = safe_id(project["name"]) + "_" + name + "_vibe"
+        session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
+        args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider,
+                     "-v", f"{volume_name}:/home/builder/.vibe:nocopy",
+                     "-v", f"{root}/app/vibe_stage.py:/usr/local/lib/benchmark-vibe-stage.py:ro"])
+        # Podman creates a fresh named volume owned by root. The provisioned
+        # Vibe home must be writable by the builder account.
+    args.append(image)
     owner = project["name"] + "/" + name
     # Podman captures the inode of a single-file bind when creating the container.
     stat = catalog.stat()
     digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino]).encode()
                             + env.read_bytes()).hexdigest()
     argv = shlex.split(project["exec_command"])
-    if argv == ["pi", "%stage_txt%"]:
+    if platform == "vibe":
+        effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
+        argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", session, provider, effort or "", stage.read_text()]
+    elif argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model]
         overrides = candidate.get("stage_thinking", {})
         if not isinstance(overrides, dict):

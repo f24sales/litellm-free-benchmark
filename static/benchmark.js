@@ -133,7 +133,8 @@ async function openStagePlan(project, candidate) {
         field.append(wrapper);
         return input;
       }
-      const platform = select("Platform", [["pi","Pi"]], "pi");
+      const platform = select("Container / agent", Object.entries(profile.images).map(([agent,image]) =>
+        [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), candidate.stage_platform?.[stage] || "pi");
       const model = select("Model", [["", "Use default · " + candidate.model], ...profile.models.map(m => [m,m])], candidate.stage_model?.[stage]);
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
         ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
@@ -282,7 +283,7 @@ function renderActions(s) {
   eventUrl = s.log_url || "";
   el("current-run-title").textContent =
     ["Round " + s.round + "/" + s.rounds, s.project, s.candidate, s.model].filter(Boolean).join(" · ");
-  const phase = actions.indexOf(s.phase);
+  const phase = actions.indexOf(s.phase === "Running Vibe" ? "Running Pi" : s.phase);
   const completed = s.status === "succeeded";
   const stopped = ["failed", "interrupted"].includes(s.status);
   for (const [i, id] of actionIds.entries()) {
@@ -309,14 +310,14 @@ async function refreshEvents(s = state) {
   const url = eventUrl;
   const key = JSON.stringify([currentRun, url, s.status, s.phase]);
   if (pendingEvents === key || (loadedEvents === key &&
-      (s.phase !== "Running Pi" || s.status !== "running" || Date.now() < nextRead))) return;
+      (!["Running Pi","Running Vibe"].includes(s.phase) || s.status !== "running" || Date.now() < nextRead))) return;
   pendingEvents = key;
   if (!view.textContent) view.textContent = "Loading events…";
   try {
     const data = await request(url + "?lines=100");
     if (pendingEvents !== key || url !== eventUrl) return;
     view.textContent = data.lines.join("\n") || "No events yet.";
-    if (s.status === "failed" && s.phase === "Running Pi" && s.detail) view.textContent += "\n" + s.detail;
+    if (s.status === "failed" && ["Running Pi","Running Vibe"].includes(s.phase) && s.detail) view.textContent += "\n" + s.detail;
     loadedEvents = key;
     nextRead = Date.now() + 5000;
   } catch (error) {
@@ -332,7 +333,7 @@ document.addEventListener("visibilitychange", () => refreshEvents());
 let lastActivity = "";
 function renderLive(s) {
   const panel = el("live-activity");
-  panel.hidden = s.status !== "running" || s.phase !== "Running Pi";
+  panel.hidden = s.status !== "running" || !["Running Pi","Running Vibe"].includes(s.phase);
   if (panel.hidden) return;
   const events = s.live_events || [];
   const signature = JSON.stringify([s.id, s.log_url, events]);
@@ -358,6 +359,7 @@ function renderLive(s) {
 }
 
 function render(s) {
+  el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);
   renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
@@ -365,7 +367,7 @@ function render(s) {
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-controls").hidden = !running || upgrading;
-  el("cancel-candidate").disabled = !!s.cancelling || s.phase !== "Running Pi";
+  el("cancel-candidate").disabled = !!s.cancelling || !["Running Pi","Running Vibe"].includes(s.phase);
   el("cancel-loop").disabled = s.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";

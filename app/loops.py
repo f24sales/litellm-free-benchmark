@@ -62,7 +62,7 @@ def cancel(loop_id, scope, log_url=None):
         state = _read()
         if not _active or state["id"] != loop_id or state["status"] != "running":
             raise HTTPException(409, "Loop is no longer active")
-        running = state["phase"] == "Running Pi"
+        running = state["phase"] in ("Running Pi", "Running Vibe")
         if scope not in ("loop", "candidate"):
             raise HTTPException(400, "Invalid cancellation scope")
         if scope == "candidate" and (not running or log_url != state["log_url"]):
@@ -141,7 +141,8 @@ def _execute(state, candidates):
                     if _cancel_loop:
                         raise LoopCancelled()
                     started, proc = runner.start_candidate(name, cand)
-                    update(phase="Running Pi", model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
+                    platform = started.get("platform", "pi")
+                    update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()
                 with _guard:
                     if _cancel_loop:
@@ -151,7 +152,7 @@ def _execute(state, candidates):
                         update(phase="Candidate cancelled", skipped=state.get("skipped", 0) + 1,
                                last_cancelled={"candidate": cand, "round": iteration})
                         continue
-                    update(phase="Collecting output" if not code else "Pi failed")
+                    update(phase="Collecting output" if not code else f"{platform.title()} failed")
                 if code:
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
                     raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")

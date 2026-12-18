@@ -16,7 +16,7 @@ Effort = Literal["low", "medium", "high"]
 
 class StageChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    platform: Literal["pi"] = "pi"
+    platform: Literal["pi", "vibe"] = "pi"
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
@@ -56,7 +56,10 @@ def choices(root, project):
         name = candidate["name"]
         if name in installed:
             _, models = catalog(root, installed[name], name)
-            result.append(dict(name=name, models=models, default_model=candidate["model"]))
+            images = {"pi": project["image"]}
+            if installed[name].get("vibe_image"):
+                images["vibe"] = installed[name]["vibe_image"]
+            result.append(dict(name=name, models=models, default_model=candidate["model"], images=images))
     return result
 
 

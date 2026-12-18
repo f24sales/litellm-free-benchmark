@@ -49,6 +49,8 @@ def set_stage_plan(name, cand, stages):
             raise HTTPException(404, "Unknown candidate profile")
         _, models = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
         plan = plot_setup.StagePlan(stages=stages).stages
+        if any(row.platform == "vibe" for row in plan.values()) and not profiles[cand].get("vibe_image"):
+            raise HTTPException(400, "No Vibe image installed for this candidate")
         if plan.keys() != runner.stage_files(project).keys():
             raise HTTPException(409, "Reload the available stages")
         if any(row.model is not None and row.model not in models for row in plan.values()):
