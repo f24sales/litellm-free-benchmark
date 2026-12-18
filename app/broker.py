@@ -56,12 +56,8 @@ def set_stage_plan(name, cand, stages, starting_stage=None):
             raise HTTPException(400, "No Vibe image installed for this candidate")
         if plan.keys() != runner.stage_files(project).keys():
             raise HTTPException(409, "Reload the available stages")
-        catalogs = {platform: plot_setup.image_models(profiles[cand], provider, platform)
-                    for platform in {row.platform for row in plan.values()}}
         for row in plan.values():
-            validate_access(profiles[cand], row.platform, row.access, row.model or default, row.thinking)
-        if any(row.access == "litellm_api" and (row.model or default) not in catalogs[row.platform] for row in plan.values()):
-            raise HTTPException(400, "Select a model available for the stage image")
+            validate_access(profiles[cand], provider, row.platform, row.access, row.model or default, row.thinking)
         source = runner.PROJECTS / name / "project.json"
         raw = json.loads(source.read_bytes())
         candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)

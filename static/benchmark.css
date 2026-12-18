@@ -29,3 +29,5 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 .data-status::before{content:"";display:inline-block;width:.6rem;height:.6rem;border-radius:50%;background:#87939e;margin-right:.4rem}.data-status.present::before{background:#35ba71}
 
 #stage-plan{width:min(48rem,94vw);max-height:88vh;overflow:auto}#stage-plan-rows fieldset{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) 8rem;gap:.7rem;margin-bottom:.75rem}#stage-plan-rows select{max-width:100%;width:100%}@media(max-width:600px){#stage-plan-rows fieldset{grid-template-columns:1fr}}
+
+#stage-plan-rows label[hidden]{display:none}@media(min-width:601px){#stage-plan-rows fieldset.multiple-access{grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1.2fr) minmax(0,.7fr)}}

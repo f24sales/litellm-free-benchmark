@@ -138,13 +138,15 @@ async function openStagePlan(project, candidate) {
       const access = select("Access", [], "");
       function refreshAccess(previous) {
         const ids = Object.keys(profile.access[platform.value]);
-        access.replaceChildren(...ids.map(id => new Option(id === "mistral_oauth" ? "Mistral subscription · OAuth" : "LiteLLM · API key", id)));
+        access.replaceChildren(...ids.map(id => new Option(profile.access[platform.value][id].label, id)));
+        access.parentElement.hidden = ids.length < 2;
+        field.classList.toggle("multiple-access", ids.length > 1);
         if (ids.includes(previous)) access.value = previous;
       }
       refreshAccess(candidate.stage_access?.[stage]);
       const model = select("Model", [], "");
       function refreshModels(previous, initial = false) {
-        const ids = profile.access[platform.value][access.value].models;
+        const ids = profile.access[platform.value][access.value]?.models || [];
         model.replaceChildren();
         const inherits = ids.includes(candidate.model);
         if (inherits) model.add(new Option("Use default · " + candidate.model, ""));
@@ -164,7 +166,7 @@ async function openStagePlan(project, candidate) {
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
         ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
       function refreshThinking(previous) {
-        const allowed = profile.access[platform.value][access.value].thinking;
+        const allowed = profile.access[platform.value][access.value]?.thinking;
         const levels = allowed || ["","off","minimal","low","medium","high","xhigh","max"];
         thinking.replaceChildren(...levels.map(t => new Option(t || "Use default · " + (candidate.thinking || "model default"),t)));
         thinking.value = levels.includes(previous) ? previous : (allowed?.includes("medium") ? "medium" : levels[0]);

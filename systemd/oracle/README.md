@@ -41,3 +41,15 @@ existing rule for that port and base path. Run the full Citadel scan.
 With the benchmark bearer, `GET /health` returns the active candidate's
 `log_url`. Use GET on that exact path for its run events, `GET /api/logs`
 for the latest log, or `GET /api/loop` for current loop activity.
+
+Put optional access definitions in `access.json` beside each profile's
+`models.json`. Keys under `pi` and `vibe` are the IDs used in
+`stage_access`. Each entry has a display `label`. The built-in
+`litellm_api` uses the candidate environment. For an additional API key
+on the same gateway, map its access ID to a private environment file in
+the installed candidate's `podman.json` under `key_files`; that file
+supplies the complete candidate environment. Native Pi entries specify
+a `provider` and a list of model IDs in `models` and appear when the
+profile's `auth.json` contains that provider's credential. Mistral Vibe
+subscription access uses the installed `mistral_oauth` connection.
+The access list returned to the browser contains labels and model choices.

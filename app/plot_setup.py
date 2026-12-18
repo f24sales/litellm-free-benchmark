@@ -9,14 +9,14 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from .candidate_runner import image_models, safe_id, stage_files
+from .candidate_runner import profile_access, image_models, safe_id, stage_files
 
 Effort = Literal["low", "medium", "high"]
 
 
 class StageChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    access: Literal["litellm_api", "mistral_oauth"] = "litellm_api"
+    access: str = "litellm_api"
     platform: Literal["pi", "vibe"] = "pi"
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
@@ -63,12 +63,8 @@ def choices(root, project):
                 provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
                 available["vibe"] = image_models(installed[name], provider, "vibe")
                 images["vibe"] = installed[name]["vibe_image"]
-            access = {}
-            for agent, ids in available.items():
-                access[agent] = {"litellm_api": {"models": ids}}
-            oauth = installed[name].get("access", {}).get("mistral_oauth")
-            if oauth and "vibe" in access:
-                access["vibe"]["mistral_oauth"] = {"models": list(oauth["models"]), "thinking": oauth["thinking"]}
+            provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
+            access = {agent: profile_access(installed[name], provider, agent) for agent in available}
             result.append(dict(name=name, models=models, default_model=candidate["model"], images=images,
                                models_by_platform=available, access=access))
     return result

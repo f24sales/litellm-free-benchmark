@@ -115,12 +115,47 @@ def oauth_option(profile, platform):
         return profile.get("access", {}).get("mistral_oauth")
 
 
-def validate_access(profile, platform, access, model, effort):
-    if access == "litellm_api":
-        return
-    option = oauth_option(profile, platform)
-    if access != "mistral_oauth" or not option or model not in option["models"] or effort not in option["thinking"]:
-        raise HTTPException(400, "Select a supported subscription model and thinking level")
+def profile_access(profile, provider, platform):
+    catalog = Path(profile["models"])
+    file = catalog.with_name("access.json")
+    configured = json.loads(file.read_bytes()).get(platform) if file.is_file() else None
+    oauth = oauth_option(profile, platform)
+    if configured is None:
+        configured = {"litellm_api": {"label": provider}}
+        if oauth:
+            configured["mistral_oauth"] = {"label": "Mistral AI"}
+    choices = {}
+    for key, definition in configured.items():
+        option = {"label": definition.get("label", key)}
+        if key == "mistral_oauth" and oauth:
+            option.update(models=list(oauth["models"]), thinking=oauth["thinking"])
+        elif key == "litellm_api" or key in profile.get("key_files", {}):
+            if key != "litellm_api" and not Path(profile["key_files"][key]).is_file():
+                continue
+            option["models"] = image_models(profile, provider, platform)
+        elif platform == "pi" and definition.get("provider"):
+            auth_file = catalog.with_name("auth.json")
+            if not auth_file.is_file() or auth_file.is_symlink():
+                continue
+            credential = json.loads(auth_file.read_bytes()).get(definition["provider"])
+            if not isinstance(credential, dict) or not any(credential.get(k) for k in ("key", "refresh", "access")):
+                continue
+            option.update(provider=definition["provider"], models=definition.get("models", []))
+        else:
+            continue
+        if definition.get("thinking"):
+            option["thinking"] = definition["thinking"]
+        choices[key] = option
+    return choices
+
+
+def validate_access(profile, provider, platform, access, model, effort):
+    option = profile_access(profile, provider, platform).get(access)
+    if not option or model not in option["models"]:
+        raise HTTPException(400, "Select a model available with this access")
+    if option.get("thinking") and effort not in option["thinking"]:
+        raise HTTPException(400, "Select an available thinking level")
+    return option
 
 
 def prepare(root, project, candidate):
@@ -155,10 +190,17 @@ def prepare(root, project, candidate):
         raise HTTPException(409, "Unsupported stage platform")
     access = candidate.get("stage_access", {}).get(stage_key, "litellm_api")
     effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
-    validate_access(profile, platform, access, model, effort)
+    selected = validate_access(profile, provider, platform, access, model, effort)
+    native = selected.get("provider")
+    if native:
+        provider = native
+    if access in profile.get("key_files", {}):
+        env = Path(profile["key_files"][access])
+        if env.stat().st_mode & 0o077:
+            raise HTTPException(409, "Candidate credentials must be private")
     oauth = oauth_option(profile, platform) if access == "mistral_oauth" else None
     container = safe_id(profile["name"])
-    args = ["--pull=never", "--name", container, *([] if oauth else ["--env-file", str(env)]),
+    args = ["--pull=never", "--name", container, *([] if oauth or native else ["--env-file", str(env)]),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
     area = area_path(root, project, candidate)
     if area.parent.is_dir():
@@ -179,13 +221,13 @@ def prepare(root, project, candidate):
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])
-    if not oauth and model not in image_models(profile, provider, platform):
-        raise HTTPException(409, "Candidate model is unavailable for the selected image")
     if volume := candidate.get("session_volume"):
         if safe_id(volume) != f"{project['name']}_{name}":
             raise HTTPException(409, "Unexpected candidate session volume")
         args.extend(["-v", f"{volume}:{PI_HOME}:nocopy"])
     args.extend(profile["options"])
+    if native and not any(opt.split(":")[1:2] == [PI_HOME + "/agent"] for opt in profile["options"]):
+        args.extend(["-v", f"{catalog.parent}:{PI_HOME}/agent:rw"])
     model_mount = f"{catalog}:/home/builder/.pi/agent/models.json:ro"
     if profile.get("catalog_mount", model_mount) != model_mount:
         raise HTTPException(409, "Pi catalog mount differs from the installed model file")
