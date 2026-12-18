@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+# Explicit CLI arguments keep the original image behavior.
+if [ "$#" -eq 0 ]; then
+    cd /workspace
+    session=${BENCHMARK_VIBE_SESSION:?Missing default benchmark session ID}
+    if [ ! -r "/home/builder/.vibe/logs/session/unified/$session/CURRENT" ]; then
+        echo "The configured benchmark session is unavailable." >&2
+        exit 1
+    fi
+    set -- --workdir /workspace --resume "$session"
+fi
+exec /usr/local/bin/vibe "$@"
