@@ -107,9 +107,25 @@ form.onsubmit = async event => {
 };
 const planDialog = el("stage-plan");
 el("close-plan").onclick = () => planDialog.close();
+function markStageRuns(status) {
+  if (!planDialog.open) return;
+  const executing = status.status === "running" && ["Running Pi", "Running Vibe"].includes(status.phase)
+    && status.project === planDialog.dataset.project && status.candidate === planDialog.dataset.candidate;
+  for (const field of el("stage-plan-rows").children) {
+    const actual = executing && status.stage === "stage" + field.dataset.stage + ".txt";
+    const next = field.dataset.stage === planDialog.dataset.next;
+    field.classList.toggle("actual-run", actual);
+    field.classList.toggle("next-run", next);
+    field.querySelector(".actual-label").hidden = !actual;
+    field.querySelector(".next-label").hidden = !next;
+  }
+}
 async function openStagePlan(project, candidate) {
   const rows = el("stage-plan-rows"), save = el("save-plan"), error = el("stage-plan-error");
   rows.replaceChildren();
+  planDialog.dataset.project = project.name;
+  planDialog.dataset.candidate = candidate.name;
+  planDialog.dataset.next = String(candidate.stage);
   error.textContent = "";
   el("stage-plan-project").textContent = project.name + " / " + candidate.name;
   save.disabled = true;
@@ -124,7 +140,11 @@ async function openStagePlan(project, candidate) {
       ...Object.keys(candidate.stage_platform || {}).map(Number)])].sort((a,b) => a-b);
     function addStage(stage, previous) {
       const field = document.createElement("fieldset"), legend = document.createElement("legend");
-      legend.textContent = "Stage " + stage;
+      field.dataset.stage = String(stage);
+      const actual = document.createElement("span"), next = document.createElement("span");
+      actual.className = "actual-label"; actual.textContent = "Actual run:"; actual.hidden = true;
+      next.className = "next-label"; next.textContent = "Next run:"; next.hidden = true;
+      legend.append(actual, next, "Stage " + stage);
       field.append(legend);
       function select(label, options, value) {
         const wrapper = document.createElement("label"), input = document.createElement("select");
@@ -183,6 +203,8 @@ async function openStagePlan(project, candidate) {
     let index = stages.indexOf(candidate.stage);
     const prev = el("stage-prev"), next = el("stage-next");
     function stepper() {
+      planDialog.dataset.next = String(stages[index]);
+      markStageRuns(state);
       el("selected-stage").textContent = "Starting stage " + stages[index] + (project.stages.includes(stages[index]) ? "" : " · needs stage" + stages[index] + ".txt");
       prev.disabled = index <= 0;
       next.disabled = false;
@@ -417,6 +439,7 @@ function renderLive(s) {
 }
 
 function render(s) {
+  markStageRuns(s);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);
   renderActions(s);

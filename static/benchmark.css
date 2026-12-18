@@ -33,3 +33,7 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #stage-plan-rows label[hidden]{display:none}@media(min-width:601px){#stage-plan-rows fieldset.multiple-access{grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1.2fr) minmax(0,.7fr)}}
 
 .scheme-option{position:relative;cursor:pointer}.scheme-option [role=tooltip]{display:none;position:absolute;bottom:100%;left:0;z-index:2;width:min(17rem,60vw);padding:.6rem .8rem;border-radius:.45rem;background:#142235;color:white;font-size:.85rem}.scheme-option:hover [role=tooltip],.scheme-option:focus-within [role=tooltip]{display:block}
+
+#stage-plan-rows .next-run{outline:1px dashed #1975d1;outline-offset:1px}
+#stage-plan-rows .actual-run{outline:2px solid #1975d1;outline-offset:1px}
+#stage-plan-rows legend span:not([hidden]){display:inline-block;margin-right:.45rem;font-weight:700}
