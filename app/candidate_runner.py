@@ -1,5 +1,8 @@
 """Start benchmark-owned Podman containers and prepare non-interactive Pi runs."""
 import hashlib
+import os
+import shutil
+import tempfile
 import json
 import re
 import shlex
@@ -38,6 +41,48 @@ def select_stage(workspace, candidate):
     return stage
 
 
+PI_HOME = "/home/builder/.pi"
+
+
+def initialize_session(root, project, candidate, podman):
+    """Provide one inspectable named volume per project/candidate pair."""
+    volume = safe_id(candidate["session_volume"])
+    if volume != f"{safe_id(project['name'])}_{safe_id(candidate['name'])}":
+        raise HTTPException(409, "Unexpected candidate session volume")
+    directory = root / "data/pi-sessions" / volume
+    sessions = directory / "sessions"
+    sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (directory / "agent").mkdir(exist_ok=True)
+    options = {"type": "none", "o": "bind", "device": str(directory)}
+    cmd = [podman, "volume", "create", "--ignore"]
+    for key, value in options.items():
+        cmd.extend(["--opt", f"{key}={value}"])
+    subprocess.run([*cmd, volume], check=True, capture_output=True, timeout=30)
+    info = subprocess.check_output([podman, "volume", "inspect", volume], timeout=30)
+    if json.loads(info)[0].get("Options") != options:
+        raise HTTPException(409, "Candidate volume already uses a different storage location")
+    if any(sessions.glob("*.jsonl")):
+        return
+    profiles = json.loads((root / "custom" / project["name"] / "podman.json").read_bytes())
+    for mount in profiles[candidate["name"]]["options"]:
+        source, _, destination = mount.partition(":")
+        if not Path(source).is_absolute() or destination.split(":")[0] != PI_HOME + "/agent":
+            continue
+        legacy = Path(source) / "sessions/--workspace--"
+        files = [p for p in legacy.glob("*.jsonl") if not p.is_symlink() and p.is_file()]
+        if files:
+            latest = max(files, key=lambda p: p.stat().st_mtime_ns)
+            with tempfile.NamedTemporaryFile(dir=sessions, delete=False) as tmp:
+                try:
+                    with latest.open("rb") as stream:
+                        shutil.copyfileobj(stream, tmp)
+                    tmp.flush()
+                    os.replace(tmp.name, sessions / latest.name)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+        return
+
+
 def prepare(root, project, candidate):
     name = safe_id(candidate["name"])
     runners = root / "custom" / safe_id(project["name"]) / "podman.json"
@@ -66,6 +111,10 @@ def prepare(root, project, candidate):
     models = json.loads(catalog.read_bytes())["providers"][provider]["models"]
     if model not in {row["id"] for row in models}:
         raise HTTPException(409, "Candidate model is missing from its Pi catalog")
+    if volume := candidate.get("session_volume"):
+        if safe_id(volume) != f"{project['name']}_{name}":
+            raise HTTPException(409, "Unexpected candidate session volume")
+        args.extend(["-v", f"{volume}:{PI_HOME}:nocopy"])
     args.extend(profile["options"])
     model_mount = f"{catalog}:/home/builder/.pi/agent/models.json:ro"
     if profile.get("catalog_mount", model_mount) != model_mount:
@@ -79,7 +128,10 @@ def prepare(root, project, candidate):
                             + env.read_bytes()).hexdigest()
     argv = shlex.split(project["exec_command"])
     if argv == ["pi", "%stage_txt%"]:
-        argv = ["pi", "--provider", provider, "--model", model, "--print", stage.read_text()]
+        argv = ["pi", "--provider", provider, "--model", model]
+        if volume:
+            argv.extend(["--session-dir", PI_HOME + "/sessions", "--continue", "--name", "default"])
+        argv.extend(["--print", stage.read_text()])
     else:
         argv = [arg.replace("%stage_txt%", stage.read_text()) for arg in argv]
     return container, owner, digest, args, argv, stage

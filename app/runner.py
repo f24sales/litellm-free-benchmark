@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .candidate_runner import child, ensure_runner, prepare, safe_id
+from .candidate_runner import child, ensure_runner, initialize_session, prepare, safe_id
 from .candidate_job import pi_command
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -258,6 +258,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
                     "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
+        if c.get("session_volume"):
+            initialize_session(ROOT, proj, c, PODMAN)
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
         with open(logpath, "ab") as logfile:

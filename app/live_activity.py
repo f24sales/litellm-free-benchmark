@@ -109,9 +109,24 @@ class Activity:
                     continue
 
 
-def session_for(state, started):
+def session_for(state, started, activity):
     project, candidate, stage = (state[k] for k in ("project", "candidate", "stage"))
     if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", s) for s in (project, candidate)) or not re.fullmatch(r"stage\d+\.txt", stage):
+        return None
+    sessions = ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
+    if sessions.is_dir():
+        for path in sessions.glob("*.jsonl"):
+            if path.is_symlink() or path.stat().st_mtime < started.timestamp():
+                continue
+            with path.open("rb") as stream:
+                for raw in stream:
+                    if not raw.endswith(b"\n"):
+                        break
+                    entry = json.loads(raw)
+                    if (entry.get("message", {}).get("role") == "user"
+                            and datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")) >= started):
+                        activity.offset = stream.tell()
+                        return path
         return None
     profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
     profile = profiles[candidate]
@@ -159,7 +174,7 @@ def main():
                 if session is None:
                     stamp = key[1].rsplit("-", 1)[-1]
                     started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
-                    session = session_for(state, started)
+                    session = session_for(state, started, activity)
                 if session:
                     activity.read_new(session)
             payload = dict(loop=key[0], log=key[1], events=list(activity.events)) if key else {}

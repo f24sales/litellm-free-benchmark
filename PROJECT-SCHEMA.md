@@ -42,3 +42,12 @@ Fields:
 - `candidates[].plot` (string): plot id
 - `candidates[].model` (string): LiteLLM route for this candidate
 - `candidates[].workspace` (path): below `roots.workspace`
+
+Set a Pi candidate's `session_volume` to `<project_name>_<candidate_name>`
+to continue its session named `default` across turns and stages. The runner
+creates a Podman named volume backed by `data/pi-sessions/<volume>/` and
+mounts it at `/home/builder/.pi`. The existing agent profile and model
+catalog mounts remain in use. On first use, the newest workspace session
+from the installed candidate profile is copied into the volume. An empty
+history starts a fresh session. Restart the benchmark runner after updating
+its code, once the current loop finishes.

@@ -1,0 +1,57 @@
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app import candidate_runner as runner, live_activity
+
+
+class CandidateSessionTests(unittest.TestCase):
+    def test_resume_and_report_only_current_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "work/plot"
+            workspace.mkdir(parents=True)
+            (workspace / "passfile.json").write_text('{"next_open_level":1}')
+            (workspace / "stage1.txt").write_text("current task")
+            profile = root / "profile"
+            old = profile / "sessions/--workspace--"
+            old.mkdir(parents=True)
+            old_session = old / "original.jsonl"
+            old_session.write_text('{"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user"}}\n')
+            models = profile / "models.json"
+            models.write_text('{"providers":{"example":{"models":[{"id":"test"}]}}}')
+            settings = root / "custom/demo"
+            settings.mkdir(parents=True)
+            (settings / "podman.json").write_text(json.dumps({"plot": {
+                "models": str(models), "workspace": str(workspace), "name": "container",
+                "options": ["-v", f"{profile}:/home/builder/.pi/agent:rw"]}}))
+            env = root / "pi-env/plot.env"
+            env.parent.mkdir()
+            env.write_text("PI_PROVIDER_ALIAS=example")
+            env.chmod(0o600)
+            c = dict(name="plot", plot="plot", model="test", workspace=str(workspace), session_volume="demo_plot")
+            project = dict(name="demo", roots={"workspace": str(workspace.parent)},
+                           exec_command='pi "%stage_txt%"', image="local")
+            _, _, _, args, argv, _ = runner.prepare(root, project, c)
+            self.assertIn("demo_plot:/home/builder/.pi:nocopy", args)
+            self.assertIn("--continue", argv)
+            self.assertEqual(argv[argv.index("--name")+1], "default")
+            directory = root / "data/pi-sessions/demo_plot"
+            options = {"type":"none", "o":"bind", "device":str(directory)}
+            with patch.object(runner.subprocess, "run"), patch.object(runner.subprocess, "check_output",
+                    return_value=json.dumps([{"Options":options}])):
+                runner.initialize_session(root, project, c, "podman")
+                new = directory / "sessions/original.jsonl"
+                self.assertEqual(new.read_bytes(), old_session.read_bytes())
+                with new.open("a") as out:
+                    out.write('{"timestamp":"2026-02-01T12:00:01Z","message":{"role":"user"}}\n')
+                runner.initialize_session(root, project, c, "podman")
+                with patch.object(live_activity, "ROOT", root):
+                    a = live_activity.Activity()
+                    path = live_activity.session_for(dict(project="demo", candidate="plot", stage="stage1.txt"),
+                                                     datetime(2026, 2, 1, tzinfo=timezone.utc), a)
+                    self.assertEqual(path, new)
+                    self.assertEqual(a.offset, new.stat().st_size)
