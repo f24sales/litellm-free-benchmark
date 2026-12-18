@@ -251,19 +251,24 @@ def main():
         try:
             journal = STATE.with_name("rollover-loop.json")
             state = json.loads((journal if journal.exists() else STATE).read_bytes())
+            waiting = {}
+            outgoing = json.loads(STATE.read_bytes()) if journal.exists() else {}
             logs = {}
             current = {}
             for job in state.get("active_runs", [state]):
                 log = job.get("log_url")
-                if state["status"] != "running" or job.get("phase") not in ("Running Pi", "Running Vibe") or not log:
+                if state["status"] != "running" or job.get("phase") not in ("Running Pi", "Running Vibe", "Collecting output", "Publishing to GitHub") or not log:
                     continue
+                if (job["phase"] == "Collecting output" and outgoing.get("id") == state["id"]
+                        and outgoing.get("status") == "running" and job.get("slot", 1) != 1):
+                    waiting[log] = outgoing["candidate"]
                 key = (state["id"], log)
                 stamp = log.rsplit("-", 1)[-1]
                 started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
                 if key in readers:
                     activity, session = readers[key]
                 else:
-                    activity = VibeActivity(started) if job["phase"] == "Running Vibe" else Activity()
+                    activity = VibeActivity(started) if job.get("platform") == "vibe" or job["phase"] == "Running Vibe" else Activity()
                     session = None
                 try:
                     if session is None:
@@ -279,7 +284,7 @@ def main():
                 current[key] = (activity, session)
                 logs[log] = list(activity.events)
             readers = current
-            payload = dict(loop=state["id"], logs=logs) if logs else {}
+            payload = dict(loop=state["id"], logs=logs, waiting=waiting) if logs else {}
             if payload != published:
                 temp = SNAPSHOT.with_suffix(".tmp")
                 temp.write_text(json.dumps(payload))

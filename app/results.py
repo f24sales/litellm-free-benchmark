@@ -57,7 +57,7 @@ def private_repo(project):
     return repo
 
 
-def snapshot(workspace, before, repo, project, candidate, run_id, metadata):
+def snapshot(workspace, before, repo, project, candidate, run_id, metadata, progress=None):
     after = inventory(workspace)
     changed = sorted(path for path, version in after.items() if before.get(path) != version)
     target = repo / "projects" / project / "candidates" / candidate / "runs" / run_id
@@ -67,7 +67,9 @@ def snapshot(workspace, before, repo, project, candidate, run_id, metadata):
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / "snapshot"
         stage.mkdir()
-        for path in changed:
+        if progress:
+            progress(0, len(changed))
+        for number, path in enumerate(changed, 1):
             src = workspace / path
             if src.resolve() != src or not src.is_file():
                 raise HTTPException(409, "Workspace output changed during collection")
@@ -77,6 +79,8 @@ def snapshot(workspace, before, repo, project, candidate, run_id, metadata):
             info = src.lstat()
             if not stat.S_ISREG(info.st_mode) or (info.st_size, info.st_mtime_ns) != after[path]:
                 raise HTTPException(409, "Workspace output changed during collection")
+            if progress:
+                progress(number, len(changed))
         (stage / "run.json").write_text(json.dumps({**metadata, "files": [p.as_posix() for p in changed]},
                                                    indent=2) + "\n")
         stage.rename(target)

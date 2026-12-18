@@ -172,6 +172,9 @@ def loop_status():
                 logs = snapshot.get("logs", {})
                 for job in [state, *state.get("active_runs", [])]:
                     url = job.get("log_url")
+                    waiting = snapshot.get("waiting", {}).get(url)
+                    if waiting and job.get("phase") == "Collecting output":
+                        job["collection_progress"] = f"Waiting for {waiting} to finish before saving to the private repository."
                     if url in logs:
                         job["live_events"] = logs[url]
                     elif url and url == snapshot.get("log"):

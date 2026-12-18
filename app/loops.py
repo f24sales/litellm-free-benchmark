@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+import time
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -317,7 +318,7 @@ def _execute(state, candidates, position=0):
                 if code:
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
                     raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
-                job["phase"] = "Collecting output"
+                job.update(phase="Collecting output", collection_progress="Waiting for access to the private repository.")
                 persist()
             run_id = f"{state['id']}-{job['round']:03d}"
             meta = dict(project=name, candidate=cand, model=job["model"], stage=job["stage"],
@@ -327,7 +328,22 @@ def _execute(state, candidates, position=0):
             with _git:
                 if repo is None:
                     repo = results.private_repo(project)
-                directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
+                with _changed:
+                    job["collection_progress"] = "Checking the workspace for new and changed files."
+                    persist()
+                last_report = 0.0
+
+                def progress(copied, total):
+                    nonlocal last_report
+                    current = time.monotonic()
+                    if copied not in (0, total) and current - last_report < 1:
+                        return
+                    last_report = current
+                    with _changed:
+                        job["collection_progress"] = f"Copied {copied} of {total} changed files."
+                        persist()
+
+                directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta, progress=progress)
                 with _changed:
                     job.update(phase="Publishing to GitHub", output=str(directory))
                     persist()

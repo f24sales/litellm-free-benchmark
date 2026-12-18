@@ -539,10 +539,13 @@ document.addEventListener("visibilitychange", () => refreshEvents());
 let lastActivity = "";
 function renderLive(s) {
   const panel = el("live-activity");
-  panel.hidden = s.status !== "running" || !["Running Pi","Running Vibe"].includes(s.phase);
+  const collecting = s.phase === "Collecting output", publishing = s.phase === "Publishing to GitHub";
+  panel.hidden = s.status !== "running" || !(collecting || publishing || ["Running Pi","Running Vibe"].includes(s.phase));
   if (panel.hidden) return;
   const events = s.live_events || [];
-  const signature = JSON.stringify([s.id, s.log_url, events]);
+  const progress = collecting ? s.collection_progress || "Agent finished. Preparing the output snapshot."
+    : publishing ? "Saving the snapshot to GitHub." : "";
+  const signature = JSON.stringify([s.id, s.log_url, progress, events]);
   const last = events.at(-1);
   if (last) {
     const age = Math.max(0, Math.floor((Date.now() - Date.parse(last.at)) / 1000));
@@ -556,7 +559,7 @@ function renderLive(s) {
     const time = new Date(event.at).toISOString().slice(11, 19);
     return time + " UTC · " + event.action + " · " + event.status;
   }).reverse();
-  el("live-latest").textContent = labels.shift() || "Waiting for a tool event…";
+  el("live-latest").textContent = progress || labels.shift() || "Waiting for a tool event…";
   el("live-list").replaceChildren(...labels.map(label => {
     const row = document.createElement("li");
     row.textContent = label;
