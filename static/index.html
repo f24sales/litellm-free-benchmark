@@ -16,7 +16,8 @@
 <div class="controls capacity"><span id="capacity-label">Parallel run limit</span><button type="button" class="secondary" id="capacity-down" aria-label="Decrease parallel runs">−</button><output id="maxc" aria-labelledby="capacity-label">1</output><button type="button" class="secondary" id="capacity-up" aria-label="Increase parallel runs">+</button><button type="button" id="save" disabled>Save</button></div>
 <p class="muted" id="capacity-status"></p><p id="settings-message" role="status"></p>
 <fieldset id="monitor-runs" hidden><legend>Monitor run</legend><div></div></fieldset></section>
-<section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><strong id="phase">Connecting…</strong></div>
+<section class="panel status"><div class="status-heading"><h2>Run status</h2>
+<label id="monitor-picker" hidden>Monitor run<select id="monitor-select"></select></label></div><div class="statusline" role="status"><strong id="phase">Connecting…</strong></div>
 <p id="step"></p><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><ol id="live-list"></ol></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
 <p id="detail" role="status"></p><p id="network" role="alert"></p><details id="current-run" hidden><summary id="current-run-title">Current run</summary>

@@ -546,26 +546,37 @@ function renderLive(s) {
 }
 
 let monitored = "", runListSignature = "";
+function chooseMonitor(key) {
+  monitored = key;
+  render(state);
+}
+el("monitor-select").onchange = event => chooseMonitor(event.target.value);
 function monitor(loop) {
   const jobs = loop.active_runs || [];
   const key = job => loop.id + ":" + job.slot;
   const job = jobs.find(job => key(job) === monitored) || jobs[0];
   const box = el("monitor-runs");
   box.hidden = jobs.length < 2;
+  el("monitor-picker").hidden = box.hidden;
   const signature = JSON.stringify(jobs.map(j => [key(j), j.project, j.candidate, j.round]));
   if (signature !== runListSignature) {
     runListSignature = signature;
+    const options = [];
     const items = jobs.map(item => {
       const label = document.createElement("label"), radio = document.createElement("input");
       radio.type = "radio"; radio.name = "monitor"; radio.value = key(item);
-      radio.onchange = () => { monitored = radio.value; render(state); };
-      label.append(radio, item.project + " / " + item.candidate + " · Round " + item.round);
+      radio.onchange = () => chooseMonitor(radio.value);
+      const title = item.project + " / " + item.candidate + " · Round " + item.round;
+      label.append(radio, title);
+      options.push(new Option(title, radio.value));
       return label;
     });
     box.querySelector("div").replaceChildren(...items);
+    el("monitor-select").replaceChildren(...options);
   }
   if (!job) return loop;
   monitored = key(job);
+  el("monitor-select").value = monitored;
   for (const radio of box.querySelectorAll("input")) radio.checked = radio.value === monitored;
   return {...loop, live_events:[], ...job};
 }

@@ -67,3 +67,8 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #monitor-runs { margin-top:1.2rem; }
 #monitor-runs label { display:flex; gap:.6rem; padding:.45rem; align-items:center; overflow-wrap:anywhere; cursor:pointer; }
 #monitor-runs label:has(:checked) { color:var(--accent); }
+
+.status-heading { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem 1rem; margin-bottom:1.1rem; }
+.status-heading h2 { margin:0; }
+#monitor-picker { display:grid; gap:.2rem; min-width:0; max-width:100%; margin-inline-start:auto; font-size:.85rem; }
+#monitor-select { width:100%; max-width:19rem; min-width:0; }
