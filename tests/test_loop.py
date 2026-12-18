@@ -42,6 +42,7 @@ class LoopTests(unittest.TestCase):
             git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@localhost",
                 "commit", "--allow-empty", "-m", "Initial")
             git("-C", repo, "remote", "add", "origin", remote)
+            git("-C", repo, "push", "origin", "main")
             release = threading.Event()
             entered = threading.Event()
             project = {"name":"demo", "roots":{"workspace":str(root)}, "candidates":[
@@ -76,6 +77,16 @@ class LoopTests(unittest.TestCase):
                             loops.cancel(initial['id'], 'candidate', '/api/logs/stale.log')
                         loops.cancel(initial['id'], cancel, '/api/logs/demo.log')
                         stop.assert_called_once_with('a', 'demo.log')
+                if not cancel and not exit_code:
+                    other = root / "editor"
+                    git("clone", remote, other)
+                    (other / "stage.txt").write_text("New stage prompt")
+                    git("-C", other, "add", "stage.txt")
+                    git("-C", other, "-c", "user.name=Editor", "-c", "user.email=editor@test.invalid",
+                        "commit", "-m", "Update the prompt while the agent is running")
+                    git("-C", other, "push", "origin", "main")
+                    (repo / "local-settings").write_text("operator settings")
+                    git("-C", repo, "add", "local-settings")
                 release.set()
                 for _ in range(500):
                     if not loops._active: break
@@ -94,7 +105,8 @@ class LoopTests(unittest.TestCase):
                     self.assertEqual(state["completed"], 1)
                     self.assertEqual(state["recent"][0]["files"], 1)
                     files = git("--git-dir", remote, "ls-tree", "-r", "--name-only", "main").decode().splitlines()
-                    self.assertEqual(sorted(p.split("/")[-1] for p in files), ["new.py", "run.json"])
+                    self.assertEqual(sorted(p.split("/")[-1] for p in files), ["new.py", "run.json", "stage.txt"])
+                    self.assertEqual(git("-C", repo, "diff", "--cached", "--name-only").strip(), b"local-settings")
 
     def test_completed_run_publishes_only_output(self):
         self.exercise(0)

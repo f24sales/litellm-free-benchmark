@@ -489,11 +489,13 @@ function renderActions(s) {
   eventUrl = s.log_url || "";
   el("current-run-title").textContent =
     ["Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
-  const phase = actions.indexOf(s.phase === "Running Vibe" ? "Running Pi" : s.phase);
+  const failedRun = s.failed_runs?.find(job => job.slot === s.slot);
+  const lastPhase = failedRun?.phase || s.phase;
+  const phase = actions.indexOf(lastPhase === "Running Vibe" ? "Running Pi" : lastPhase);
   const completed = s.status === "succeeded";
   const stopped = ["failed", "interrupted"].includes(s.status);
   for (const [i, id] of actionIds.entries()) {
-    let label = stopped ? "Skipped" : "Pending";
+    let label = stopped ? (phase < 0 ? "Unknown" : "Skipped") : "Pending";
     if (completed || i < phase) label = "Done";
     else if (i === phase) label = stopped ? s.status : "Running";
     el(id + "-status").textContent = label;
@@ -502,7 +504,7 @@ function renderActions(s) {
   el("prepare-detail").textContent = [s.project, s.stage].filter(Boolean).join(" · ");
   el("collect-detail").textContent = result ? result.files + " output files" : s.output || "Awaiting output.";
   el("publish-detail").textContent = result ? "Commit " + result.commit : "Awaiting commit.";
-  if (stopped && s.detail && phase >= 0 && phase !== 1) el(actionIds[phase] + "-detail").textContent = s.detail;
+  if (stopped && s.detail && phase >= 0 && phase !== 1) el(actionIds[phase] + "-detail").textContent = failedRun?.detail || s.detail;
   refreshEvents(s);
 }
 
@@ -599,7 +601,9 @@ function monitor(loop) {
 }
 
 function render(loop) {
-  const s = monitor(loop);
+  const failed = loop.status === "failed" && loop.failed_runs?.at(-1);
+  const s = failed ? {...loop, ...failed, phase:loop.phase} : monitor(loop);
+  if (failed) el("monitor-picker").hidden = true;
   monitoredStart = s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
   markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
@@ -631,6 +635,15 @@ function render(loop) {
   }
   updateTimers();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
+  if (s.status === "failed" && s.failed_runs?.length) {
+    el("detail").textContent = s.failed_runs.map(job => {
+      const agent = job.platform === "vibe" ? "Vibe" : "Pi";
+      const finished = ["Collecting output", "Publishing to GitHub"].includes(job.phase) ? agent + " finished. " : "";
+      return job.candidate + " · " + finished + job.phase + " failed. " + job.detail;
+    }).join("\n");
+  } else if (s.recovered_at) {
+    el("detail").textContent = "Run results were recovered and published after the original Git push failed.";
+  }
   const results=el("results");
   const openHistory = new Set([...results.querySelectorAll("details[open]")].map(d => d.dataset.path));
   results.replaceChildren();

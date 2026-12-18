@@ -1,6 +1,7 @@
 """Collect new and changed workspace files in one private Git directory per run."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -36,7 +37,55 @@ def git(repo, *args, error):
     return result.stdout.strip()
 
 
-def private_repo(project):
+def remote_main(repo):
+    git(repo, "fetch", "--quiet", "origin", "refs/heads/main", error="Cannot fetch private main")
+    return git(repo, "rev-parse", "FETCH_HEAD", error="Cannot identify private main")
+
+
+def publish_run_commits(repo, tip, remote):
+    """Push by immutable SHA; merge remote advances without touching the operator's index."""
+    for _ in range(4):
+        outgoing = git(repo, "rev-list", f"{remote}..{tip}", error="Cannot compare private commits").splitlines()
+        if not outgoing:
+            return remote
+        for commit in outgoing:
+            header = git(repo, "show", "-s", "--format=%P%n%ae%n%s", commit, error="Cannot inspect pending commit")
+            parent, email, subject = header.split("\n", 2)
+            match = re.fullmatch(r"Record benchmark run ([0-9a-f]{32}-[0-9]{3,})", subject)
+            changes = git(repo, "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", commit,
+                          error="Cannot inspect pending run files").rstrip("\0").split("\0")
+            paths = [Path(path) for path in changes[1::2]]
+            folders = {path.parts[:6] for path in paths}
+            if (not match or email != "benchmark@localhost" or len(parent.split()) != 1
+                    or set(changes[::2]) != {"A"} or len(folders) != 1):
+                raise HTTPException(409, "Private main contains an unrelated local commit. The run output is saved locally.")
+            folder = next(iter(folders))
+            if (len(folder) != 6 or folder[::2] != ("projects", "candidates", "runs")
+                    or folder[-1] != match[1] or Path(*folder, "run.json") not in paths):
+                raise HTTPException(409, "Pending commit is outside its run directory")
+            if git(repo, "ls-tree", remote, "--", str(Path(*folder)), error="Cannot check remote run directory"):
+                raise HTTPException(409, "Run directory already exists in a different commit on GitHub")
+        ahead = git(repo, "rev-list", "-1", f"{tip}..{remote}", error="Cannot compare private histories")
+        target = tip
+        if ahead:
+            tree = git(repo, "merge-tree", "--write-tree", remote, tip,
+                       error="Private main conflicts with the saved benchmark output")
+            target = git(repo, "-c", "user.name=Benchmark Runner", "-c", "user.email=benchmark@localhost",
+                         "commit-tree", tree, "-p", remote, "-p", tip, "-m", "Merge benchmark results into private main",
+                         error="Cannot prepare benchmark publication")
+        try:
+            git(repo, "push", "origin", target + ":refs/heads/main",
+                error="GitHub rejected the push. The run commit is saved locally.")
+            return target
+        except HTTPException:
+            latest = remote_main(repo)
+            if latest == remote:
+                raise
+            remote = latest
+    raise HTTPException(409, "Private main kept advancing. The run commit is saved locally for retry.")
+
+
+def private_repo(project, *, sync=True):
     repo = Path(project["roots"]["git"]).resolve(strict=True)
     remote = git(repo, "remote", "get-url", "--push", "origin", error="Private Git remote unavailable")
     url = urlsplit(remote)
@@ -50,10 +99,11 @@ def private_repo(project):
         raise HTTPException(409, "Expected the private benchmark repository")
     if git(repo, "branch", "--show-current", error="Cannot read Git branch") != "main":
         raise HTTPException(409, "Private benchmark checkout must be on main")
-    git(repo, "fetch", "--quiet", "origin", "main", error="Cannot refresh the private benchmark checkout")
-    if git(repo, "rev-list", "FETCH_HEAD..HEAD", error="Could not compare private Git history"):
-        raise HTTPException(409, "Private checkout has unpublished commits. Review them before starting a loop.")
-    git(repo, "merge", "--ff-only", "FETCH_HEAD", error="Private checkout could not fast-forward")
+    if not sync:
+        return repo
+    tip = git(repo, "rev-parse", "HEAD", error="Cannot identify local private main")
+    latest = publish_run_commits(repo, tip, remote_main(repo))
+    git(repo, "merge", "--ff-only", latest, error="Cannot update private checkout without changing local edits")
     return repo
 
 
@@ -98,6 +148,5 @@ def publish_snapshot(repo, directory):
     sha = git(repo, "log", "-1", "--format=%H", "--", path, error="Cannot read the run commit")
     if not sha:
         raise HTTPException(502, "Run commit is missing")
-    git(repo, "push", "origin", "HEAD:refs/heads/main",
-        error="Git push failed. The run output is saved in the private checkout.")
+    publish_run_commits(repo, sha, remote_main(repo))
     return sha

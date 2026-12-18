@@ -327,7 +327,7 @@ def _execute(state, candidates, position=0):
                 predecessor.done.wait()
             with _git:
                 if repo is None:
-                    repo = results.private_repo(project)
+                    repo = results.private_repo(project, sync=False)
                 with _changed:
                     job["collection_progress"] = "Checking the workspace for new and changed files."
                     persist()
@@ -355,7 +355,9 @@ def _execute(state, candidates, position=0):
         except Exception as exc:
             logging.exception("Benchmark candidate failed")
             with _changed:
-                failure = exc.detail if isinstance(exc, HTTPException) else "Candidate failed. See the runner journal."
+                reason = exc.detail if isinstance(exc, HTTPException) else "Candidate failed. See the runner journal."
+                state.setdefault("failed_runs", []).append({**job, "detail": reason})
+                failure = failure or reason
                 state["failure"] = failure
         finally:
             with _changed:
