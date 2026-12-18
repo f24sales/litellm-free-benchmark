@@ -103,6 +103,11 @@ def start(runs, projects, commit=True, candidates=None, scheme=False):
                 wanted = set(selection)
             for candidate in project["candidates"]:
                 if candidate["name"] in wanted:
+                    if project.get("stages_dir"):
+                        level = candidate.get("stage")
+                        prompt = runner.stage_files(project).get(level)
+                        if prompt is None or not prompt.read_text().strip():
+                            raise HTTPException(409, f"{name}/{candidate['name']} needs stage{level}.txt in the private project before starting")
                     runner.safe_id(candidate["name"])
                     queue.append((project, candidate))
         if not queue:

@@ -52,7 +52,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None):
         plan = plot_setup.StagePlan(stages=stages).stages
         if any(row.platform == "vibe" for row in plan.values()) and not profiles[cand].get("vibe_image"):
             raise HTTPException(400, "No Vibe image installed for this candidate")
-        if plan.keys() != runner.stage_files(project).keys():
+        if not runner.stage_files(project).keys() <= plan.keys() or any(stage < 0 for stage in plan):
             raise HTTPException(409, "Reload the available stages")
         for row in plan.values():
             validate_access(profiles[cand], provider, row.platform, row.access, row.model or default, row.thinking)

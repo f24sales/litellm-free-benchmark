@@ -120,7 +120,9 @@ async function openStagePlan(project, candidate) {
     const profile = profiles.find(p => p.name === candidate.name);
     if (!profile) throw Error("Pi profile unavailable");
     const controls = [];
-    for (const stage of project.stages) {
+    const stages = [...new Set([...project.stages, candidate.stage,
+      ...Object.keys(candidate.stage_platform || {}).map(Number)])].sort((a,b) => a-b);
+    function addStage(stage, previous) {
       const field = document.createElement("fieldset"), legend = document.createElement("legend");
       legend.textContent = "Stage " + stage;
       field.append(legend);
@@ -134,7 +136,7 @@ async function openStagePlan(project, candidate) {
         return input;
       }
       const platform = select("Container / agent", Object.entries(profile.images).map(([agent,image]) =>
-        [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), candidate.stage_platform?.[stage] || "pi");
+        [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), previous?.platform.value || candidate.stage_platform?.[stage] || "pi");
       const access = select("Access", [], "");
       function refreshAccess(previous) {
         const ids = Object.keys(profile.access[platform.value]);
@@ -143,7 +145,7 @@ async function openStagePlan(project, candidate) {
         field.classList.toggle("multiple-access", ids.length > 1);
         if (ids.includes(previous)) access.value = previous;
       }
-      refreshAccess(candidate.stage_access?.[stage]);
+      refreshAccess(previous?.access.value || candidate.stage_access?.[stage]);
       const model = select("Model", [], "");
       function refreshModels(previous, initial = false) {
         const ids = profile.access[platform.value][access.value]?.models || [];
@@ -160,11 +162,11 @@ async function openStagePlan(project, candidate) {
         }
         model.setCustomValidity(!ids.length || model.selectedOptions[0]?.disabled ? "Select an available model." : "");
       }
-      refreshModels(candidate.stage_model?.[stage], true);
+      refreshModels(previous?.model.value ?? candidate.stage_model?.[stage], true);
 
       model.onchange = () => model.setCustomValidity("");
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
-        ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
+        ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], previous?.thinking.value ?? candidate.stage_thinking?.[stage]);
       function refreshThinking(previous) {
         const allowed = profile.access[platform.value][access.value]?.thinking;
         const levels = allowed || ["","off","minimal","low","medium","high","xhigh","max"];
@@ -177,24 +179,33 @@ async function openStagePlan(project, candidate) {
       rows.append(field);
       controls.push({stage, platform, access, model, thinking});
     }
-    let index = project.stages.indexOf(candidate.stage);
+    for (const stage of stages) addStage(stage);
+    let index = stages.indexOf(candidate.stage);
     const prev = el("stage-prev"), next = el("stage-next");
     function stepper() {
-      el("selected-stage").textContent = "Starting stage " + project.stages[index];
+      el("selected-stage").textContent = "Starting stage " + stages[index] + (project.stages.includes(stages[index]) ? "" : " · needs stage" + stages[index] + ".txt");
       prev.disabled = index <= 0;
-      next.disabled = index >= project.stages.length - 1;
+      next.disabled = false;
     }
     prev.onclick = () => { index--; stepper(); };
-    next.onclick = () => { index++; stepper(); };
+    next.onclick = () => {
+      if (index === stages.length - 1) {
+        const stage = stages[index] + 1;
+        stages.push(stage);
+        addStage(stage, controls[index]);
+      }
+      index++;
+      stepper();
+    };
     stepper();
     save.disabled = false;
     if (state.status === "running") error.textContent = "Changes apply to the next loop.";
     el("stage-plan-form").onsubmit = async event => {
       event.preventDefault();
       save.disabled = true;
-      const stages = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
+      const settings = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
       try {
-        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages, starting_stage:project.stages[index]});
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages:settings, starting_stage:stages[index]});
         await loadProjects();
         planDialog.close();
       } catch (e) { error.textContent = e.message; save.disabled = false; }
@@ -205,7 +216,8 @@ function stageSelect(project,candidate) {
   const select = document.createElement("select");
   select.className = "stage-select";
   select.setAttribute("aria-label", candidate.name + " stage");
-  for (const stage of project.stages || []) select.add(new Option("Stage "+stage,stage));
+  for (const stage of [...new Set([...(project.stages || []), candidate.stage, ...Object.keys(candidate.stage_platform || {}).map(Number)])].sort((a,b)=>a-b))
+    select.add(new Option("Stage "+stage+(project.stages?.includes(stage) ? "" : " · prompt pending"),stage));
   select.value = String(candidate.stage);
   select.disabled = !synced;
   select.onchange = async () => {

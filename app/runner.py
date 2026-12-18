@@ -232,7 +232,7 @@ def configure_candidate(name, cand, stage=None, reset=False):
             for session in sessions.glob("*.jsonl"):
                 session.unlink()
         else:
-            if type(stage) is not int or stage not in stage_files(project):
+            if type(stage) is not int or (stage not in stage_files(project) and str(stage) not in candidate.get("stage_platform", {})):
                 raise HTTPException(400, "Select an available stage")
             if "starting_stage" in candidate:
                 source = PROJECTS / name / "project.json"
