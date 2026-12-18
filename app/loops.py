@@ -15,6 +15,7 @@ _guard = threading.RLock()
 _changed = threading.Condition(_guard)
 _git = threading.Lock()
 _cancelled_logs = set()
+_retiring = None
 _cancel_loop = False
 
 _active = False
@@ -77,7 +78,10 @@ def cancel(loop_id, scope, log_url=None):
             state["cancelling"] = "loop"
         for job in jobs:
             if job["phase"] in ("Running Pi", "Running Vibe"):
-                runner.stop_candidate(job["candidate"], job["log_url"].rsplit("/", 1)[1])
+                if _retiring and job["log_url"] == _retiring.log:
+                    _retiring.cancel()
+                else:
+                    runner.stop_candidate(job["candidate"], job["log_url"].rsplit("/", 1)[1])
                 _cancelled_logs.add(job["log_url"])
         _changed.notify_all()
         _save(state)
@@ -201,7 +205,20 @@ def upcoming(state, maximum):
     return ready
 
 
-def capacity(maximum, preview=False, expected=None):
+def enroll(state, additions):
+    """Put new candidates next in line while preserving the previous rotation."""
+    queue = list(state["queue"])
+    cursor = state["position"] % len(queue)
+    rotation = additions + queue[cursor:] + queue[:cursor]
+    offset = state["position"] % len(rotation)
+    state["queue"] = rotation[-offset:] + rotation[:-offset] if offset else rotation
+    state["queue_size"] = len(rotation)
+    if state["total"] is not None:
+        state["total"] += len(additions)
+        state["rounds"] = max(state["rounds"], (state["total"] + len(rotation) - 1) // len(rotation))
+
+
+def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None):
     if type(maximum) is not int or not 1 <= maximum <= 100:
         raise HTTPException(400, "Choose between 1 and 100 parallel runs")
     with _changed:
@@ -210,16 +227,32 @@ def capacity(maximum, preview=False, expected=None):
         running = state["status"] == "running" and _active
         if running and maximum < current:
             raise HTTPException(409, "Only increases are available during a loop")
-        jobs = upcoming(state, maximum) if running and maximum > current and not _cancel_loop and not state.get("failure") else []
+        if additions:
+            if not running or state["id"] != loop_id or _cancel_loop or state.get("failure"):
+                raise HTTPException(409, "Run has changed")
+            known = {tuple(pair) for pair in state["queue"]}
+            for name, cand in additions:
+                project = runner.load_project(runner.safe_id(name))
+                candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
+                if (name, cand) in known or candidate is None:
+                    raise HTTPException(409, "Candidate selection has changed")
+                known.add((name, cand))
+            enroll(state, list(additions))
+        jobs = upcoming(state, maximum) if running and (maximum > current or additions) and not _cancel_loop and not state.get("failure") else []
+        if additions and not {tuple(pair) for pair in additions} <= set(jobs):
+            raise HTTPException(409, "Select only candidates that fit the available slots")
         if running and maximum > current and len(jobs) < maximum - current:
             raise HTTPException(409, "There are no more selected candidates ready to run")
         offer = dict(loop=state.get("id") if running else None, previous=current, maximum=maximum,
-                     jobs=[list(job) for job in jobs])
+                     jobs=[list(job) for job in jobs], additions=[list(pair) for pair in additions])
         if preview:
             return offer
         if expected != offer and (expected is not None or jobs):
             raise HTTPException(409, "The queue changed. Review the parallel run count again.")
-        runner.save_runtime({"max_containers": maximum})
+        if maximum != current:
+            runner.save_runtime({"max_containers": maximum})
+        if additions:
+            _save(state)
         _changed.notify_all()
         return {"max_containers": maximum}
 
@@ -227,12 +260,13 @@ def capacity(maximum, preview=False, expected=None):
 def _execute(state, candidates, position=0):
     global _active
     active = {}
+    rounds_by_candidate = {pair: position // len(candidates) for pair in map(tuple, candidates)}
     state.update(queue=candidates, position=position, active_runs=[])
     failure = None
 
     def persist(**fields):
         disk = _read()
-        for key in ("total", "rounds", "mode", "cancelling"):
+        for key in ("total", "rounds", "mode", "cancelling", "queue", "queue_size"):
             if key in disk:
                 state[key] = disk[key]
         state["active_runs"] = list(active.values())
@@ -245,13 +279,23 @@ def _execute(state, candidates, position=0):
         nonlocal failure
         name, cand = job["project"], job["candidate"]
         try:
+            predecessor = _retiring
+            if predecessor and job["slot"] == 1:
+                predecessor.observe(job, persist)
+                with _changed:
+                    if not _cancel_loop and job["log_url"] not in _cancelled_logs:
+                        state["completed"] += 1
+                        state["recent"] = (state["recent"] + predecessor.recent)[-10:]
+                    elif not _cancel_loop:
+                        state["skipped"] = state.get("skipped", 0) + 1
+                return
             project = runner.load_project(name)
             candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
             if candidate is None:
                 raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
             workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
             with _git:
-                repo = results.private_repo(project)
+                repo = None if predecessor and not predecessor.done.is_set() else results.private_repo(project)
             before = results.inventory(workspace)
             with _changed:
                 if _cancel_loop:
@@ -278,7 +322,11 @@ def _execute(state, candidates, position=0):
             run_id = f"{state['id']}-{job['round']:03d}"
             meta = dict(project=name, candidate=cand, model=job["model"], stage=job["stage"],
                         started=started["started"], finished=now(), round=job["round"])
+            if repo is None:
+                predecessor.done.wait()
             with _git:
+                if repo is None:
+                    repo = results.private_repo(project)
                 directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
                 with _changed:
                     job.update(phase="Publishing to GitHub", output=str(directory))
@@ -295,6 +343,8 @@ def _execute(state, candidates, position=0):
                 state["failure"] = failure
         finally:
             with _changed:
+                if _retiring and job["slot"] == 1:
+                    _retiring.done.set()
                 _cancelled_logs.discard(job.get("log_url"))
                 del active[job["slot"]]
                 persist()
@@ -308,7 +358,8 @@ def _execute(state, candidates, position=0):
                 ready = [] if _cancel_loop or failure else upcoming(state, runner.runtime()["max_containers"])
                 for name, cand in ready:
                     position = state["position"]
-                    job = dict(slot=position + 1, project=name, candidate=cand, round=1 + position // len(candidates),
+                    rounds_by_candidate[name, cand] = rounds_by_candidate.get((name, cand), 0) + 1
+                    job = dict(slot=position + 1, project=name, candidate=cand, round=rounds_by_candidate[name, cand],
                                phase="Preparing", step_started=now(), log_url=None, stage=None, model=None, output=None)
                     active[position + 1] = job
                     state["position"] += 1

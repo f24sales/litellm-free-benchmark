@@ -51,6 +51,8 @@ class RuntimeIn(BaseModel):
     max_containers: int = Field(ge=1, le=100)
     preview: bool = False
     expected: dict | None = None
+    additions: list[tuple[str, str]] = Field(default_factory=list, max_length=100)
+    loop_id: str | None = None
 
 
 
@@ -121,7 +123,8 @@ def add_candidate(name: str, cand: CandidateIn):
 
 @app.put("/api/runtime", dependencies=[Depends(auth)])
 def runtime(body: RuntimeIn):
-    return call("runtime", maximum=body.max_containers, preview=body.preview, expected=body.expected)
+    return call("runtime", maximum=body.max_containers, preview=body.preview, expected=body.expected,
+                additions=body.additions, loop_id=body.loop_id)
 
 
 @app.post("/api/projects/{name}/candidates/{cand}/run", dependencies=[Depends(auth)])

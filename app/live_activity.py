@@ -249,7 +249,8 @@ def main():
     published = None
     while True:
         try:
-            state = json.loads(STATE.read_bytes())
+            journal = STATE.with_name("rollover-loop.json")
+            state = json.loads((journal if journal.exists() else STATE).read_bytes())
             logs = {}
             current = {}
             for job in state.get("active_runs", [state]):

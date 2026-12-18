@@ -306,6 +306,23 @@ function stageSelect(project,candidate) {
   };
   return select;
 }
+const pendingCandidates = new Set();
+let selectionLoop;
+function syncLoopSelection(loop) {
+  const running = loop.status === "running" && Array.isArray(loop.queue);
+  const id = running ? loop.id : null;
+  if (selectionLoop !== id) pendingCandidates.clear();
+  selectionLoop = id;
+  const enrolled = new Set((loop.queue || []).map(([p,c]) => plotKey(p,c)));
+  for (const input of document.querySelectorAll(".plot-label input")) {
+    const key = plotKey(input.dataset.project, input.value);
+    if (enrolled.has(key)) pendingCandidates.delete(key);
+    input.checked = running ? enrolled.has(key) || pendingCandidates.has(key) : !excluded.has(key);
+    input.disabled = running && enrolled.has(key);
+  }
+  for (const card of document.querySelectorAll(".project-card")) card.refreshCount();
+}
+
 async function loadProjects() {
   projects = await request("/api/projects");
   if (Array.isArray(legacyProjects)) {
@@ -335,18 +352,21 @@ async function loadProjects() {
       const n = children.filter(input => input.checked).length;
       parent.checked = n > 0 && n === children.length;
       parent.indeterminate = n > 0 && n < children.length;
-      parent.disabled = !children.length;
+      parent.disabled = !children.some(input => !input.disabled);
       count.textContent = n + " / " + children.length + " selected";
-      plan();
     }
+    group.refreshCount = refresh;
     function choose(input,checked) {
+      if (input.disabled) return;
       input.checked = checked;
       const key = plotKey(p.name,input.value);
-      if (checked) excluded.delete(key); else excluded.add(key);
+      if (selectionLoop) {
+        if (checked) pendingCandidates.add(key); else pendingCandidates.delete(key);
+      } else if (checked) excluded.delete(key); else excluded.add(key);
     }
     parent.onchange = () => {
       for (const input of children) choose(input,parent.checked);
-      disclose(parent.checked); remember(); refresh();
+      disclose(parent.checked); remember(); refresh(); capacityControls(); plan();
     };
     head.append(parent,toggle);
     for (const c of p.candidates) {
@@ -354,13 +374,13 @@ async function loadProjects() {
       const input = document.createElement("input"), text = document.createElement("span");
       const name = document.createElement("b"), model = document.createElement("small");
       row.className = "plot-row"; label.className = "plot-label";
-      input.type = "checkbox"; input.value = c.name; input.checked = !excluded.has(plotKey(p.name,c.name));
+      input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
       name.textContent = c.name; model.textContent = c.model; text.append(name,model);
       const dataStatus = document.createElement("small");
       dataStatus.className = "data-status" + (c.data_available ? " present" : "");
       dataStatus.textContent = c.data_available ? "/data available" : "/data missing";
       text.append(dataStatus);
-      children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); };
+      children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); capacityControls(); plan(); };
       label.append(input,text); row.append(label);
       if (p.stages?.length) row.append(stageSelect(p,c));
       const edit = document.createElement("button");
@@ -379,6 +399,7 @@ async function loadProjects() {
     }
     disclose(expanded.has(p.name)); group.append(head,body); box.append(group);
   }
+  syncLoopSelection(state);
   if (!projects.length) box.textContent = "No projects available.";
   plan();
 }
@@ -560,7 +581,7 @@ function render(loop) {
       el("rounds").value = Math.max(1, Math.min(100, (s.total || 0) - (s.position || 0)));
     selectedMode = s.mode;
   }
-  state=loop; capacityControls(); const running=s.status==="running", idle=s.status==="idle";
+  state=loop; syncLoopSelection(loop); capacityControls(); const running=s.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
@@ -616,12 +637,14 @@ function capacityControls() {
     savedCapacity = state.capacity.current;
     el("maxc").value = savedCapacity;
   }
-  const ceiling = state.status === "running" ? state.capacity?.maximum ?? savedCapacity : 100;
+  const extra = pendingCandidates.size;
+  const ceiling = state.status === "running" ? Math.min(100,(state.capacity?.maximum ?? savedCapacity) + extra) : 100;
   const active = state.active_runs?.length ?? (state.candidate ? 1 : 0);
   let status = "";
   if (state.status === "running" && savedCapacity) {
     status = active + " active · Limit " + savedCapacity + ".";
-    if (state.queue_size === 1 && active === 1) status += " Only one candidate is in this loop. Its turns run in sequence.";
+    if (extra) status += " Selected to join: " + [...pendingCandidates].map(k => JSON.parse(k)[1]).join(", ") + ".";
+    else if (state.queue_size === 1 && active === 1) status += " Only one candidate is in this loop. Its turns run in sequence.";
     else if (state.capacity && ceiling === savedCapacity) status += " No additional candidate is ready.";
   }
   el("capacity-status").textContent = status;
@@ -629,7 +652,7 @@ function capacityControls() {
   const floor = state.status === "running" ? savedCapacity : 1;
   el("capacity-down").disabled = !savedCapacity || current <= floor || capacityPending;
   el("capacity-up").disabled = !savedCapacity || current >= ceiling || capacityPending;
-  el("save").disabled = !savedCapacity || current === savedCapacity || current < floor || current > ceiling || capacityPending;
+  el("save").disabled = !savedCapacity || (current === savedCapacity && !extra) || (extra && current - active < extra) || current < floor || current > ceiling || capacityPending;
 }
 for (const [id, delta] of [["capacity-up", 1], ["capacity-down", -1]]) {
   el(id).onclick = () => { el("maxc").value = Number(el("maxc").value) + delta; capacityControls(); };
@@ -639,14 +662,16 @@ el("save").onclick = async () => {
   capacityPending = true;
   capacityControls();
   try {
-    const offer = await request("/api/runtime", "PUT", {max_containers:maximum, preview:true});
+    const change = {max_containers:maximum, loop_id:state.id, additions:[...pendingCandidates].map(k => JSON.parse(k))};
+    const offer = await request("/api/runtime", "PUT", {...change, preview:true});
     const names = offer.jobs.map(([project,candidate]) => project + " / " + candidate);
     const count = names.length;
     const detail = count ? "This will start " + count + " new run" + (count === 1 ? "" : "s") + " now. " + names.join(", ")
       : "This will start 0 new runs now.";
-    if (!await confirmAction("Set parallel runs to " + maximum + "?", detail, "Save", "Go back")) return;
-    const result = await request("/api/runtime", "PUT", {max_containers:maximum, expected:offer});
+    if (!await confirmAction(change.additions.length ? "Start selected candidates?" : "Set parallel runs to " + maximum + "?", detail, "Save", "Go back")) return;
+    const result = await request("/api/runtime", "PUT", {...change, expected:offer});
     savedCapacity = result.max_containers;
+    if (change.additions.length) render(await request("/api/loop"));
     if (state.capacity) state.capacity = {...state.capacity, current:savedCapacity};
     el("settings-message").textContent = "Parallel runs set to " + savedCapacity + ".";
   } catch (error) { el("settings-message").textContent = error.message; }

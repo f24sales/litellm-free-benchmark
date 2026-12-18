@@ -17,8 +17,8 @@ def candidate(name, candidate):
     return runner.add_candidate(name, runner.CandidateIn(**candidate))
 
 
-def runtime(maximum, preview=False, expected=None):
-    return loops.capacity(maximum, preview, expected)
+def runtime(maximum, preview=False, expected=None, additions=(), loop_id=None):
+    return loops.capacity(maximum, preview, expected, additions, loop_id)
 
 
 def plot_options(name):
@@ -61,6 +61,11 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
         floor = 1
         if active and active.get("project") == name and active["proc"].poll() is None:
             floor = max(floor, active.get("stage") or 0)
+        for job in loops._read().get("active_runs", []) if loops._active else []:
+            if job["project"] == name and job["candidate"] == cand and job.get("stage"):
+                number = job["stage"].removeprefix("stage").removesuffix(".txt")
+                if number.isdigit():
+                    floor = max(floor, int(number))
         if any(stage <= floor for stage in removed):
             raise HTTPException(409, f"Stages through {floor} are protected")
         if removed & plan.keys() or existing - removed - plan.keys() or any(stage < 0 for stage in plan):
@@ -120,8 +125,12 @@ class Request(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(reply).encode() + b"\n")
 
 
-if __name__ == "__main__":
+def serve():
     with socketserver.ThreadingUnixStreamServer("", Request, bind_and_activate=False) as server:
         server.socket.close()
         server.socket = socket.socket(fileno=3)
         server.serve_forever()
+
+
+if __name__ == "__main__":
+    serve()

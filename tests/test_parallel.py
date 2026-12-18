@@ -53,3 +53,41 @@ def test_one_candidate_cannot_be_started_twice_even_in_infinite_mode():
     state = {"position": 1, "queue": [["demo", "plot"]], "total": None,
              "active_runs": [{"candidate": "plot", "log_url": "/api/logs/current"}]}
     assert loops.upcoming(state, 2) == []
+
+
+def test_add_candidate_to_running_loop_with_free_slot(tmp_path):
+    started = {c: threading.Event() for c in ("vibe", "nemotron")}
+    release = threading.Event()
+    project = dict(name="demo", roots={"workspace": str(tmp_path)}, candidates=[
+        dict(name=name, model=name, workspace=str(tmp_path / name)) for name in started])
+
+    def launch(name, cand, **kwargs):
+        started[cand].set()
+        proc = Mock()
+        proc.wait.side_effect = lambda: 0 if release.wait(5) else 1
+        return dict(started=loops.now(), log=cand + ".log", stage="stage1.txt"), proc
+
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.runner, "runtime", return_value={"max_containers": 2}), \
+         patch.object(loops.runner, "start_candidate", side_effect=launch), \
+         patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
+         patch.object(loops.results, "snapshot", return_value=("out", 1)), \
+         patch.object(loops.results, "publish_snapshot", return_value="abc"):
+        run = loops.start(1, ["demo"], candidates={"demo": ["vibe"]})
+        try:
+            assert started["vibe"].wait(2)
+            params = dict(additions=[["demo", "nemotron"]], loop_id=run["id"])
+            offer = loops.capacity(2, preview=True, **params)
+            assert offer["jobs"] == [["demo", "nemotron"]]
+            assert not started["nemotron"].is_set()
+            loops.capacity(2, expected=offer, **params)
+            assert started["nemotron"].wait(2)
+            assert len(loops.status()["active_runs"]) == 2
+            with pytest.raises(HTTPException):
+                loops.capacity(2, expected=offer, **params)
+        finally:
+            release.set()
+            with loops._changed:
+                assert loops._changed.wait_for(lambda: not loops._active, timeout=3)
+        assert loops.status()["completed"] == 2

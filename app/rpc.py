@@ -1,10 +1,11 @@
 """Private, bounded JSON protocol for the local benchmark runner."""
 import json
+import os
 import socket
 
 from fastapi import HTTPException
 
-SOCKET = "/run/litellm-free-benchmark-runner.sock"
+SOCKET = os.environ.get("BENCHMARK_RUNNER_SOCKET", "/run/litellm-free-benchmark-runner.sock")
 MAX_MESSAGE = 1024 * 1024
 
 
