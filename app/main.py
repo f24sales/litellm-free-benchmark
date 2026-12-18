@@ -1,4 +1,5 @@
 """Authenticated web frontend for the local benchmark runner."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -174,7 +175,12 @@ def index(request: Request):
     if not authed(request):
         return HTMLResponse((ROOT / "static" / "login.html").read_text(),
                             status_code=401)
-    return (ROOT / "static" / "index.html").read_text()
+    assets = ROOT / "static"
+    html = (assets / "index.html").read_text()
+    for filename in ("benchmark.js", "benchmark.css"):
+        version = sha256((assets / filename).read_bytes()).hexdigest()[:16]
+        html = html.replace(f'"/static/{filename}"', f'"/static/{filename}?v={version}"')
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
 
 
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
