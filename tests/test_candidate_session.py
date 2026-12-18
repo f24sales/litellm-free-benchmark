@@ -43,6 +43,12 @@ class CandidateSessionTests(unittest.TestCase):
             self.assertIn("demo_plot:/home/builder/.pi:nocopy", args)
             self.assertIn("--continue", argv)
             self.assertEqual(argv[argv.index("--name")+1], "default")
+            models.write_text('{"providers":{"example":{"models":[{"id":"test"},{"id":"other"}]}}}')
+            c.update(stage_model={"1": "other"}, stage_thinking={"1": "high"}, stage_platform={"1": "pi"})
+            _, _, _, args, argv, _ = runner.prepare(root, project, c)
+            self.assertIn("PI_MODEL=other", args)
+            self.assertEqual(argv[argv.index("--model") + 1], "other")
+            self.assertEqual(argv[argv.index("--thinking") + 1], "high")
             directory = root / "data/pi-sessions/demo_plot"
             options = {"type":"none", "o":"bind", "device":str(directory)}
             with patch.object(runner.subprocess, "run"), patch.object(runner.subprocess, "check_output",

@@ -14,6 +14,18 @@ from .candidate_runner import safe_id, stage_files
 Effort = Literal["low", "medium", "high"]
 
 
+class StageChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    platform: Literal["pi"] = "pi"
+    model: str | None = None
+    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+
+
+class StagePlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stages: dict[int, StageChoice]
+
+
 class NewPlot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str

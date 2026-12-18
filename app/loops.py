@@ -141,7 +141,7 @@ def _execute(state, candidates):
                     if _cancel_loop:
                         raise LoopCancelled()
                     started, proc = runner.start_candidate(name, cand)
-                    update(phase="Running Pi", stage=started["stage"], log_url="/api/logs/" + started["log"])
+                    update(phase="Running Pi", model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()
                 with _guard:
                     if _cancel_loop:
@@ -156,7 +156,7 @@ def _execute(state, candidates):
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
                     raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
                 run_id = f"{state['id']}-{iteration:03d}"
-                meta = dict(project=name, candidate=cand, model=candidate["model"], stage=started["stage"],
+                meta = dict(project=name, candidate=cand, model=started.get("model", candidate["model"]), stage=started["stage"],
                             started=started["started"], finished=now(), round=iteration)
                 directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
                 update(phase="Publishing to GitHub", output=str(directory))

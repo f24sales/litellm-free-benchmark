@@ -122,7 +122,10 @@ def prepare(root, project, candidate):
     config = dict(line.split("=", 1) for line in env.read_text().splitlines()
                   if line.strip() and not line.lstrip().startswith("#"))
     provider = config["PI_PROVIDER_ALIAS"]
-    model = candidate["model"]
+    stage_key = stage.stem.removeprefix("stage")
+    model = candidate.get("stage_model", {}).get(stage_key, candidate["model"])
+    if candidate.get("stage_platform", {}).get(stage_key, "pi") != "pi":
+        raise HTTPException(409, "Unsupported stage platform")
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]

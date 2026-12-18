@@ -26,4 +26,7 @@
 <div class="form-pair"><label>Runner profile<select name="profile" required></select></label><label>Starting stage<select name="stage" required></select></label></div>
 <label>Model<select name="model" required></select></label>
 <div class="form-pair"><label>Default thinking<select name="thinking"><option value="">Model default</option><option>low</option><option>medium</option><option>high</option></select></label><label>Stage 0 thinking<select name="stage_zero"><option value="">Use default</option><option>low</option><option>medium</option><option>high</option></select></label></div>
-<p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog></body></html>
+<p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog><dialog id="stage-plan" aria-labelledby="stage-plan-title"><form id="stage-plan-form">
+<div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>
+<div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><button id="save-plan">Save stages</button>
+</form></dialog></body></html>

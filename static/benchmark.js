@@ -105,6 +105,55 @@ form.onsubmit = async event => {
     render(state);
   } catch (error) { el("plot-error").textContent = error.message; el("create-plot").disabled = false; }
 };
+const planDialog = el("stage-plan");
+el("close-plan").onclick = () => planDialog.close();
+async function openStagePlan(project, candidate) {
+  const rows = el("stage-plan-rows"), save = el("save-plan"), error = el("stage-plan-error");
+  rows.replaceChildren();
+  error.textContent = "";
+  el("stage-plan-project").textContent = project.name + " / " + candidate.name;
+  save.disabled = true;
+  planDialog.showModal();
+  const path = "/api/projects/" + encodeURIComponent(project.name);
+  try {
+    const {profiles} = await request(path + "/plot-options");
+    const profile = profiles.find(p => p.name === candidate.name);
+    if (!profile) throw Error("Pi profile unavailable");
+    const controls = [];
+    for (const stage of project.stages) {
+      const field = document.createElement("fieldset"), legend = document.createElement("legend");
+      legend.textContent = "Stage " + stage;
+      field.append(legend);
+      function select(label, options, value) {
+        const wrapper = document.createElement("label"), input = document.createElement("select");
+        wrapper.append(label, input);
+        for (const [id, title] of options) input.add(new Option(title, id));
+        if (value && !options.some(([id]) => id === value)) input.add(new Option(value + " (unavailable)", value));
+        input.value = value || "";
+        field.append(wrapper);
+        return input;
+      }
+      const platform = select("Platform", [["pi","Pi"]], "pi");
+      const model = select("Model", [["", "Use default · " + candidate.model], ...profile.models.map(m => [m,m])], candidate.stage_model?.[stage]);
+      const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
+        ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
+      rows.append(field);
+      controls.push({stage, platform, model, thinking});
+    }
+    save.disabled = state.status === "running";
+    if (save.disabled) error.textContent = "Wait for the current run to finish before saving.";
+    el("stage-plan-form").onsubmit = async event => {
+      event.preventDefault();
+      save.disabled = true;
+      const stages = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
+      try {
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages});
+        await loadProjects();
+        planDialog.close();
+      } catch (e) { error.textContent = e.message; save.disabled = false; }
+    };
+  } catch (e) { error.textContent = e.message; }
+}
 function stageSelect(project,candidate) {
   const select = document.createElement("select");
   select.className = "stage-select";
@@ -181,6 +230,10 @@ async function loadProjects() {
       children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); };
       label.append(input,text); row.append(label);
       if (p.stages?.length) row.append(stageSelect(p,c));
+      const edit = document.createElement("button");
+      edit.type = "button"; edit.className = "secondary"; edit.textContent = "Stage settings";
+      edit.onclick = () => openStagePlan(p,c);
+      row.append(edit);
       body.append(row);
     }
     const add = document.createElement("button");

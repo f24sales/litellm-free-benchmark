@@ -39,8 +39,34 @@ def create_plot(name, candidate):
         return runner.public_project(runner.load_project(name))
 
 
+def set_stage_plan(name, cand, stages):
+    with loops._guard, runner._lock:
+        if loops._active or any(row["proc"].poll() is None for row in runner._running.values()):
+            raise HTTPException(409, "Wait for the current run to finish")
+        project = runner.load_project(name)
+        profiles = plot_setup.profiles(runner.ROOT, project)
+        if cand not in profiles:
+            raise HTTPException(404, "Unknown candidate profile")
+        _, models = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
+        plan = plot_setup.StagePlan(stages=stages).stages
+        if plan.keys() != runner.stage_files(project).keys():
+            raise HTTPException(409, "Reload the available stages")
+        if any(row.model is not None and row.model not in models for row in plan.values()):
+            raise HTTPException(400, "Select a model available in this Pi profile")
+        source = runner.PROJECTS / name / "project.json"
+        raw = json.loads(source.read_bytes())
+        candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)
+        if candidate is None:
+            raise HTTPException(404, "Unknown project candidate")
+        for field in ("model", "thinking", "platform"):
+            candidate["stage_" + field] = {str(n): getattr(row, field) for n, row in plan.items()
+                                           if getattr(row, field) is not None}
+        plot_setup.write_json(source, raw)
+        return runner.public_project(runner.load_project(name))
+
+
 ACTIONS = {
-    "plotOptions": plot_options, "createPlot": create_plot,
+    "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
     "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,

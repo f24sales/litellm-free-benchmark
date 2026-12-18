@@ -177,7 +177,7 @@ def record_completion(proc, event):
 
 def public_project(project):
     return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
@@ -318,11 +318,12 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
             raise HTTPException(409, "max_containers reached, one render at a time")
         plan = prepare(ROOT, proj, c)
         container, _, _, _, argv, stage = plan
+        model = c.get("stage_model", {}).get(stage.stem.removeprefix("stage"), c["model"])
         remove = proj.get("remove_container_after_run", False)
         if type(remove) is not bool:
             raise HTTPException(409, "remove_container_after_run must be a boolean")
         if dry_run:
-            return {"candidate": cand, "container": container, "model": c["model"],
+            return {"candidate": cand, "container": container, "model": model,
                     "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
@@ -343,7 +344,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "stage": stage.name, "started": started, "log": logpath.name}, proc
+    return {"candidate": cand, "container": container, "model": model, "stage": stage.name, "started": started, "log": logpath.name}, proc
 
 
 def publish(name: str, cand: str):

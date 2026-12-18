@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .rpc import call
-from .plot_setup import NewPlot
+from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
@@ -80,6 +80,11 @@ def run_log(cand: str, lines: int = 100):
 @app.get("/api/projects", dependencies=[Depends(auth)])
 def projects():
     return call("projects")
+
+
+@app.put("/api/projects/{name}/candidates/{cand}/stage-plan", dependencies=[Depends(auth)])
+def set_stage_plan(name: str, cand: str, body: StagePlan):
+    return call("setStagePlan", name=name, cand=cand, **body.model_dump())
 
 
 @app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
