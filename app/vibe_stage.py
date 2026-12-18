@@ -46,16 +46,22 @@ def main():
     session, alias, effort, *prompt = sys.argv[1:]
     session = str(UUID(session))
     # The image wrapper generates its provider config from the container environment.
-    subprocess.run(["vibe", "config", "--help"], check=True, stdout=subprocess.DEVNULL)
+    cli = "vibe"
+    if os.environ.get("BENCHMARK_VIBE_OAUTH") == "1":
+        cli = "/opt/mistral-vibe/bin/vibe"
+        for key in ("MISTRAL_API_KEY", "OPENAI_V1_KEY", "OPENAI_V1_URL"):
+            os.environ.pop(key, None)
+    else:
+        subprocess.run(["vibe", "config", "--help"], check=True, stdout=subprocess.DEVNULL)
     home = Path(os.environ.get("VIBE_HOME", Path.home() / ".vibe"))
     exists = (home / "logs/session/unified" / session / "CURRENT").is_file()
     if exists:
         configure(session, alias, effort or None)
     if prompt:
-        args = ["vibe", "--resume", session] if exists else ["vibe", "--session-id", session, "--model", alias]
+        args = [cli, "--resume", session] if exists else [cli, "--session-id", session, "--model", alias]
         if effort and not exists:
             args.extend(["--thinking", effort])
-        os.execvp("vibe", [*args, "--prompt", prompt[0]])
+        os.execvp(cli, [*args, "--prompt", prompt[0]])
 
 
 if __name__ == "__main__":

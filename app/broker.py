@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from . import loops, runner, plot_setup
+from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
 
@@ -39,7 +40,7 @@ def create_plot(name, candidate):
         return runner.public_project(runner.load_project(name))
 
 
-def set_stage_plan(name, cand, stages):
+def set_stage_plan(name, cand, stages, starting_stage=None):
     with loops._guard, runner._lock:
         if loops._active or any(row["proc"].poll() is None for row in runner._running.values()):
             raise HTTPException(409, "Wait for the current run to finish")
@@ -57,14 +58,20 @@ def set_stage_plan(name, cand, stages):
             raise HTTPException(409, "Reload the available stages")
         catalogs = {platform: plot_setup.image_models(profiles[cand], provider, platform)
                     for platform in {row.platform for row in plan.values()}}
-        if any((row.model or default) not in catalogs[row.platform] for row in plan.values()):
+        for row in plan.values():
+            validate_access(profiles[cand], row.platform, row.access, row.model or default, row.thinking)
+        if any(row.access == "litellm_api" and (row.model or default) not in catalogs[row.platform] for row in plan.values()):
             raise HTTPException(400, "Select a model available for the stage image")
         source = runner.PROJECTS / name / "project.json"
         raw = json.loads(source.read_bytes())
         candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)
         if candidate is None:
             raise HTTPException(404, "Unknown project candidate")
-        for field in ("model", "thinking", "platform"):
+        if starting_stage is not None:
+            if starting_stage not in plan:
+                raise HTTPException(400, "Select an available starting stage")
+            candidate["starting_stage"] = starting_stage
+        for field in ("model", "thinking", "platform", "access"):
             candidate["stage_" + field] = {str(n): getattr(row, field) for n, row in plan.items()
                                            if getattr(row, field) is not None}
         plot_setup.write_json(source, raw)

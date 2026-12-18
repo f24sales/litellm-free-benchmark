@@ -135,9 +135,16 @@ async function openStagePlan(project, candidate) {
       }
       const platform = select("Container / agent", Object.entries(profile.images).map(([agent,image]) =>
         [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), candidate.stage_platform?.[stage] || "pi");
+      const access = select("Access", [], "");
+      function refreshAccess(previous) {
+        const ids = Object.keys(profile.access[platform.value]);
+        access.replaceChildren(...ids.map(id => new Option(id === "mistral_oauth" ? "Mistral subscription · OAuth" : "LiteLLM · API key", id)));
+        if (ids.includes(previous)) access.value = previous;
+      }
+      refreshAccess(candidate.stage_access?.[stage]);
       const model = select("Model", [], "");
       function refreshModels(previous, initial = false) {
-        const ids = profile.models_by_platform[platform.value] || [];
+        const ids = profile.access[platform.value][access.value].models;
         model.replaceChildren();
         const inherits = ids.includes(candidate.model);
         if (inherits) model.add(new Option("Use default · " + candidate.model, ""));
@@ -152,21 +159,40 @@ async function openStagePlan(project, candidate) {
         model.setCustomValidity(!ids.length || model.selectedOptions[0]?.disabled ? "Select an available model." : "");
       }
       refreshModels(candidate.stage_model?.[stage], true);
-      platform.onchange = () => refreshModels(model.value);
+
       model.onchange = () => model.setCustomValidity("");
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
         ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
+      function refreshThinking(previous) {
+        const allowed = profile.access[platform.value][access.value].thinking;
+        const levels = allowed || ["","off","minimal","low","medium","high","xhigh","max"];
+        thinking.replaceChildren(...levels.map(t => new Option(t || "Use default · " + (candidate.thinking || "model default"),t)));
+        thinking.value = levels.includes(previous) ? previous : (allowed?.includes("medium") ? "medium" : levels[0]);
+      }
+      refreshThinking(thinking.value);
+      access.onchange = () => { refreshModels(model.value); refreshThinking(thinking.value); };
+      platform.onchange = () => { refreshAccess(access.value); access.onchange(); };
       rows.append(field);
-      controls.push({stage, platform, model, thinking});
+      controls.push({stage, platform, access, model, thinking});
     }
+    let index = project.stages.indexOf(candidate.stage);
+    const prev = el("stage-prev"), next = el("stage-next");
+    function stepper() {
+      el("selected-stage").textContent = "Starting stage " + project.stages[index];
+      prev.disabled = index <= 0 || state.status === "running";
+      next.disabled = index >= project.stages.length - 1 || state.status === "running";
+    }
+    prev.onclick = () => { index--; stepper(); };
+    next.onclick = () => { index++; stepper(); };
+    stepper();
     save.disabled = state.status === "running";
     if (save.disabled) error.textContent = "Wait for the current run to finish before saving.";
     el("stage-plan-form").onsubmit = async event => {
       event.preventDefault();
       save.disabled = true;
-      const stages = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
+      const stages = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
       try {
-        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages});
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages, starting_stage:project.stages[index]});
         await loadProjects();
         planDialog.close();
       } catch (e) { error.textContent = e.message; save.disabled = false; }

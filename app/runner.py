@@ -77,6 +77,8 @@ def load_project(name: str) -> dict:
                     else:
                         proj[k] = v
             for candidate in proj.get("candidates", []):
+                if "starting_stage" in candidate:
+                    candidate["stage"] = candidate["starting_stage"]
                 if "workspace" not in candidate and proj.get("roots", {}).get("workspace"):
                     candidate["workspace"] = str(Path(proj["roots"]["workspace"]) / ("workspace_" + safe_id(candidate["name"])))
             return proj
@@ -177,7 +179,7 @@ def record_completion(proc, event):
 
 def public_project(project):
     return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
@@ -232,7 +234,13 @@ def configure_candidate(name, cand, stage=None, reset=False):
         else:
             if type(stage) is not int or stage not in stage_files(project):
                 raise HTTPException(400, "Select an available stage")
-            # Operator state lives in the existing local project override.
+            if "starting_stage" in candidate:
+                source = PROJECTS / name / "project.json"
+                data = json.loads(source.read_bytes())
+                next(c for c in data["candidates"] if c["name"] == cand)["starting_stage"] = stage
+                save_project(data)
+                return public_project(load_project(name))
+            # Older projects keep their current stage in the local override.
             target = ROOT / "custom" / name / "local.json"
             target.parent.mkdir(parents=True, exist_ok=True)
             data = json.loads(target.read_bytes()) if target.exists() else {}

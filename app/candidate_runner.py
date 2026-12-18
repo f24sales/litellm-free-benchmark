@@ -110,6 +110,19 @@ def image_models(profile, provider, platform):
     return sorted({row["id"] for row in rows}, key=str.casefold)
 
 
+def oauth_option(profile, platform):
+    if platform == "vibe":
+        return profile.get("access", {}).get("mistral_oauth")
+
+
+def validate_access(profile, platform, access, model, effort):
+    if access == "litellm_api":
+        return
+    option = oauth_option(profile, platform)
+    if access != "mistral_oauth" or not option or model not in option["models"] or effort not in option["thinking"]:
+        raise HTTPException(400, "Select a supported subscription model and thinking level")
+
+
 def prepare(root, project, candidate):
     name = safe_id(candidate["name"])
     runners = root / "custom" / safe_id(project["name"]) / "podman.json"
@@ -140,8 +153,12 @@ def prepare(root, project, candidate):
     platform = candidate.get("stage_platform", {}).get(stage_key, "pi")
     if platform not in ("pi", "vibe"):
         raise HTTPException(409, "Unsupported stage platform")
+    access = candidate.get("stage_access", {}).get(stage_key, "litellm_api")
+    effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
+    validate_access(profile, platform, access, model, effort)
+    oauth = oauth_option(profile, platform) if access == "mistral_oauth" else None
     container = safe_id(profile["name"])
-    args = ["--pull=never", "--name", container, "--env-file", str(env),
+    args = ["--pull=never", "--name", container, *([] if oauth else ["--env-file", str(env)]),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
     area = area_path(root, project, candidate)
     if area.parent.is_dir():
@@ -162,7 +179,7 @@ def prepare(root, project, candidate):
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])
-    if model not in image_models(profile, provider, platform):
+    if not oauth and model not in image_models(profile, provider, platform):
         raise HTTPException(409, "Candidate model is unavailable for the selected image")
     if volume := candidate.get("session_volume"):
         if safe_id(volume) != f"{project['name']}_{name}":
@@ -180,8 +197,16 @@ def prepare(root, project, candidate):
             raise HTTPException(409, "No Vibe image installed for this profile")
         volume_name = safe_id(project["name"]) + "_" + name + "_vibe"
         session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
-        args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider,
-                     "-v", f"{volume_name}:/home/builder/.vibe:nocopy",
+        if oauth:
+            provider = oauth["models"][model]
+            args.extend(["-e", "BENCHMARK_VIBE_OAUTH=1",
+                         "-v", f"{safe_id(oauth['volume'])}:/home/builder/.vibe:nocopy",
+                         "-v", f"{oauth['config']}:/home/builder/.vibe/config.toml:ro",
+                         "-v", f"{oauth['sessions']}:/home/builder/.vibe/logs/session:rw"])
+        else:
+            args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider,
+                         "-v", f"{volume_name}:/home/builder/.vibe:nocopy"])
+        args.extend([
                      "-v", f"{root}/app/vibe_stage.py:/usr/local/lib/benchmark-vibe-stage.py:ro"])
         # Podman creates a fresh named volume owned by root. The provisioned
         # Vibe home must be writable by the builder account.

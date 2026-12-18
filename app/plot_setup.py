@@ -16,6 +16,7 @@ Effort = Literal["low", "medium", "high"]
 
 class StageChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    access: Literal["litellm_api", "mistral_oauth"] = "litellm_api"
     platform: Literal["pi", "vibe"] = "pi"
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
@@ -24,6 +25,7 @@ class StageChoice(BaseModel):
 class StagePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stages: dict[int, StageChoice]
+    starting_stage: int | None = None
 
 
 class NewPlot(BaseModel):
@@ -61,7 +63,14 @@ def choices(root, project):
                 provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
                 available["vibe"] = image_models(installed[name], provider, "vibe")
                 images["vibe"] = installed[name]["vibe_image"]
-            result.append(dict(name=name, models=models, default_model=candidate["model"], images=images, models_by_platform=available))
+            access = {}
+            for agent, ids in available.items():
+                access[agent] = {"litellm_api": {"models": ids}}
+            oauth = installed[name].get("access", {}).get("mistral_oauth")
+            if oauth and "vibe" in access:
+                access["vibe"]["mistral_oauth"] = {"models": list(oauth["models"]), "thinking": oauth["thinking"]}
+            result.append(dict(name=name, models=models, default_model=candidate["model"], images=images,
+                               models_by_platform=available, access=access))
     return result
 
 
