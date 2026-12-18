@@ -220,8 +220,8 @@ def configure_candidate(name, cand, stage=None, reset=False):
     if candidate is None:
         raise HTTPException(404, "Unknown candidate")
     with _lock:
-        if any(v["proc"].poll() is None for v in _running.values()):
-            raise HTTPException(409, "Wait for the current run to finish")
+        if reset and any(v["proc"].poll() is None for v in _running.values()):
+            raise HTTPException(409, "Wait for the current run to finish before resetting a session")
         if reset:
             volume = f"{name}_{cand}"
             if candidate.get("session_volume") != volume:
@@ -313,9 +313,9 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
     return response
 
 
-def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False):
+def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None):
     safe_id(cand)
-    proj = load_project(name)
+    proj = project_snapshot if project_snapshot is not None else load_project(name)
     c = next((x for x in proj["candidates"] if x["name"] == cand), None)
     if not c:
         raise HTTPException(404, "candidate not found")

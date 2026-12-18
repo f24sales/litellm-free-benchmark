@@ -42,8 +42,6 @@ def create_plot(name, candidate):
 
 def set_stage_plan(name, cand, stages, starting_stage=None):
     with loops._guard, runner._lock:
-        if loops._active or any(row["proc"].poll() is None for row in runner._running.values()):
-            raise HTTPException(409, "Wait for the current run to finish")
         project = runner.load_project(name)
         profiles = plot_setup.profiles(runner.ROOT, project)
         if cand not in profiles:

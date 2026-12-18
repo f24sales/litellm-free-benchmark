@@ -65,7 +65,11 @@ class LoopTests(unittest.TestCase):
                 self.assertTrue(entered.wait(5))
                 self.assertEqual(loops.status()["phase"], "Running Pi")
                 with self.assertRaises(HTTPException): loops.start(1, ["demo"])
-                with self.assertRaises(HTTPException): loops.settings('demo', 'a', 1)
+                with patch.object(loops.runner, "configure_candidate") as configure:
+                    loops.settings("demo", "a", 1)
+                    configure.assert_called_once_with("demo", "a", 1, False)
+                with self.assertRaises(HTTPException): loops.settings("demo", "a", reset=True)
+                self.assertIs(loops.runner.start_candidate.call_args.kwargs["project_snapshot"], project)
                 if cancel:
                     with patch.object(loops.runner, 'stop_candidate') as stop:
                         with self.assertRaises(HTTPException):

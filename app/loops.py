@@ -51,8 +51,8 @@ def status():
 
 def settings(name, cand, stage=None, reset=False):
     with _guard:
-        if _active:
-            raise HTTPException(409, "Wait for the current loop to finish")
+        if reset and _active:
+            raise HTTPException(409, "Wait for the current loop to finish before resetting a session")
         return runner.configure_candidate(name, cand, stage, reset)
 
 
@@ -88,25 +88,25 @@ def start(runs, projects, commit=True, candidates=None, scheme=False):
         raise HTTPException(400, "Each loop includes a private Git commit")
     if candidates is not None and (not isinstance(candidates, dict) or set(candidates) != set(projects)):
         raise HTTPException(400, "Select candidates for each project")
-    queue = []
-    for name in dict.fromkeys(projects):
-        project = runner.load_project(name)
-        available = {candidate["name"] for candidate in project["candidates"]}
-        wanted = available
-        if candidates is not None:
-            selection = candidates[name]
-            if not isinstance(selection, list) or not selection or not all(isinstance(s, str) and s in available for s in selection):
-                raise HTTPException(400, "Invalid candidate selection")
-            wanted = set(selection)
-        for candidate in project["candidates"]:
-            if candidate["name"] in wanted:
-                runner.safe_id(candidate["name"])
-                queue.append((project, candidate))
-    if not queue:
-        raise HTTPException(400, "Select at least one candidate")
     with _guard:
         if _active:
             raise HTTPException(409, "Another loop is already running")
+        queue = []
+        for name in dict.fromkeys(projects):
+            project = runner.load_project(name)
+            available = {candidate["name"] for candidate in project["candidates"]}
+            wanted = available
+            if candidates is not None:
+                selection = candidates[name]
+                if not isinstance(selection, list) or not selection or not all(isinstance(s, str) and s in available for s in selection):
+                    raise HTTPException(400, "Invalid candidate selection")
+                wanted = set(selection)
+            for candidate in project["candidates"]:
+                if candidate["name"] in wanted:
+                    runner.safe_id(candidate["name"])
+                    queue.append((project, candidate))
+        if not queue:
+            raise HTTPException(400, "Select at least one candidate")
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
         _save(state)
@@ -140,7 +140,7 @@ def _execute(state, candidates):
                 with _guard:
                     if _cancel_loop:
                         raise LoopCancelled()
-                    started, proc = runner.start_candidate(name, cand, scheme=state.get("scheme", False))
+                    started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
                     platform = started.get("platform", "pi")
                     update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()

@@ -181,14 +181,14 @@ async function openStagePlan(project, candidate) {
     const prev = el("stage-prev"), next = el("stage-next");
     function stepper() {
       el("selected-stage").textContent = "Starting stage " + project.stages[index];
-      prev.disabled = index <= 0 || state.status === "running";
-      next.disabled = index >= project.stages.length - 1 || state.status === "running";
+      prev.disabled = index <= 0;
+      next.disabled = index >= project.stages.length - 1;
     }
     prev.onclick = () => { index--; stepper(); };
     next.onclick = () => { index++; stepper(); };
     stepper();
-    save.disabled = state.status === "running";
-    if (save.disabled) error.textContent = "Wait for the current run to finish before saving.";
+    save.disabled = false;
+    if (state.status === "running") error.textContent = "Changes apply to the next loop.";
     el("stage-plan-form").onsubmit = async event => {
       event.preventDefault();
       save.disabled = true;
@@ -207,7 +207,7 @@ function stageSelect(project,candidate) {
   select.setAttribute("aria-label", candidate.name + " stage");
   for (const stage of project.stages || []) select.add(new Option("Stage "+stage,stage));
   select.value = String(candidate.stage);
-  select.disabled = !synced || state.status === "running";
+  select.disabled = !synced;
   select.onchange = async () => {
     select.disabled = true;
     try {
@@ -216,7 +216,7 @@ function stageSelect(project,candidate) {
     } catch (error) {
       select.value = String(candidate.stage);
       el("selection-error").textContent = error.message;
-    } finally { select.disabled = !synced || state.status === "running"; }
+    } finally { select.disabled = !synced; }
   };
   return select;
 }
@@ -409,7 +409,7 @@ function render(s) {
   renderLive(s);
   renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
-  for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced || running;
+  for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-controls").hidden = !running || upgrading;
