@@ -631,40 +631,46 @@ el("loop-form").addEventListener("submit",async e=>{
   finally{submitting=false;revision++;render(state);}
 });
 el("rounds").addEventListener("input",plan);
-let savedCapacity = null, capacityPending = false;
+let savedCapacity = null, capacityPending = false, draftTarget = null, capacityLoop;
+function activeRunCount() {
+  return state.active_runs?.length ?? (state.candidate ? 1 : 0);
+}
 function capacityControls() {
-  if (state.capacity && state.capacity.current !== savedCapacity) {
-    savedCapacity = state.capacity.current;
-    el("maxc").value = savedCapacity;
+  const running = state.status === "running";
+  const loopId = running ? state.id : null;
+  if (capacityLoop !== loopId) {
+    draftTarget = null;
+    capacityLoop = loopId;
   }
-  const extra = pendingCandidates.size;
-  const active = state.active_runs?.length ?? (state.candidate ? 1 : 0);
-  const knownMaximum = state.capacity?.maximum ?? savedCapacity;
-  const additionalSlots = Math.max(0, extra - Math.max(0, savedCapacity - active));
-  const ceiling = state.status === "running" ? Math.min(100, knownMaximum + additionalSlots) : 100;
-  let status = "";
-  if (state.status === "running" && savedCapacity) {
-    status = active + " active · Limit " + savedCapacity + ".";
-    if (extra) status += " Selected to join: " + [...pendingCandidates].map(k => JSON.parse(k)[1]).join(", ") + ".";
-    else if (state.queue_size === 1 && active === 1) status += " Only one candidate is in this loop. Its turns run in sequence.";
-    else if (state.capacity && ceiling === savedCapacity) status += " No additional candidate is ready.";
-  }
-  el("capacity-status").textContent = status;
-  const current = Number(el("maxc").value);
-  const floor = state.status === "running" ? savedCapacity : 1;
-  el("capacity-down").disabled = !savedCapacity || current <= floor || capacityPending;
-  el("capacity-up").disabled = !savedCapacity || current >= ceiling || capacityPending;
-  el("save").disabled = !savedCapacity || (current === savedCapacity && !extra) || (extra && current - active < extra) || current < floor || current > ceiling || capacityPending;
+  if (state.capacity) savedCapacity = state.capacity.current;
+  const active = activeRunCount();
+  const baseline = running ? active : savedCapacity ?? 1;
+  const floor = running ? active : 1;
+  const queued = Math.max(0, (state.capacity?.maximum ?? 0) - (savedCapacity ?? 0));
+  const ceiling = running ? Math.min(100, active + queued + pendingCandidates.size) : 100;
+  const target = Math.min(ceiling, Math.max(floor, draftTarget ?? baseline));
+  draftTarget = target === baseline ? null : target;
+  el("capacity-label").textContent = running ? "Parallel runs" : "Parallel run limit";
+  el("maxc").value = target;
+  const selected = [...pendingCandidates].map(k => JSON.parse(k)[1]);
+  el("capacity-status").textContent = running ? active + " active" +
+    (selected.length ? " · Selected to join: " + selected.join(", ") : "") : "";
+  el("capacity-down").disabled = !savedCapacity || target <= floor || capacityPending;
+  el("capacity-up").disabled = !savedCapacity || target >= ceiling || capacityPending;
+  el("save").disabled = !savedCapacity || target === baseline || capacityPending;
 }
 for (const [id, delta] of [["capacity-up", 1], ["capacity-down", -1]]) {
-  el(id).onclick = () => { el("maxc").value = Number(el("maxc").value) + delta; capacityControls(); };
+  el(id).onclick = () => { draftTarget = Number(el("maxc").value) + delta; capacityControls(); };
 }
 el("save").onclick = async () => {
-  const maximum = Number(el("maxc").value);
+  const target = Number(el("maxc").value);
+  const running = state.status === "running";
+  const maximum = running ? Math.max(savedCapacity, target) : target;
+  const additions = running ? [...pendingCandidates].slice(0, target - activeRunCount()).map(k => JSON.parse(k)) : [];
   capacityPending = true;
   capacityControls();
   try {
-    const change = {max_containers:maximum, loop_id:state.id, additions:[...pendingCandidates].map(k => JSON.parse(k))};
+    const change = {max_containers:maximum, loop_id:state.id, additions};
     const offer = await request("/api/runtime", "PUT", {...change, preview:true});
     const names = offer.jobs.map(([project,candidate]) => project + " / " + candidate);
     const count = names.length;
@@ -672,10 +678,11 @@ el("save").onclick = async () => {
       : "This will start 0 new runs now.";
     if (!await confirmAction(change.additions.length ? "Start selected candidates?" : "Set parallel runs to " + maximum + "?", detail, "Save", "Go back")) return;
     const result = await request("/api/runtime", "PUT", {...change, expected:offer});
+    draftTarget = null;
     savedCapacity = result.max_containers;
     if (change.additions.length) render(await request("/api/loop"));
     if (state.capacity) state.capacity = {...state.capacity, current:savedCapacity};
-    el("settings-message").textContent = "Parallel runs set to " + savedCapacity + ".";
+    el("settings-message").textContent = running ? "Starting " + names.join(", ") + "." : "Parallel run limit set to " + savedCapacity + ".";
   } catch (error) { el("settings-message").textContent = error.message; }
   finally { capacityPending = false; capacityControls(); }
 };
