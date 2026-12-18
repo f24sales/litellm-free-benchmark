@@ -142,7 +142,7 @@ class LoopIn(BaseModel):
 @app.get("/api/loop", dependencies=[Depends(auth)])
 def loop_status():
     state = call("loopStatus")
-    if state.get("status") == "running" and state.get("phase") == "Running Pi":
+    if state.get("status") == "running" and state.get("phase") in ("Running Pi", "Running Vibe"):
         try:
             snapshot = json.loads(Path("/run/benchmark-live/activity.json").read_bytes())
             if snapshot.get("loop") == state["id"] and snapshot.get("log") == state.get("log_url"):

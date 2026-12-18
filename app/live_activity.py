@@ -1,4 +1,4 @@
-"""Publish a rolling, sanitized view of tool activity for the current Pi run."""
+"""Publish a rolling, sanitized view of tool activity for the current benchmark run."""
 from collections import deque
 from datetime import datetime, timezone
 import json
@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "data/last-loop.json"
@@ -172,23 +173,99 @@ def session_for(state, started, activity):
     return None
 
 
+VIBE_SCHEMA = json.loads(Path(__file__).with_name("vibe_activity.json").read_bytes())
+
+
+class VibeActivity(Activity):
+    def __init__(self, started):
+        super().__init__()
+        self.started_ms = started.timestamp() * 1000
+        self.segment = None
+        self.seen = deque(maxlen=128)
+
+    def consume(self, record):
+        if record.get("type") != VIBE_SCHEMA["record_type"]:
+            return
+        for change in record["payload"]["delta"]:
+            entry = change.get("entry") or {}
+            detail = entry.get("detail") or {}
+            if detail.get("kind") != VIBE_SCHEMA["entry_kind"]:
+                continue
+            stamp = entry.get("updatedAt")
+            state = entry.get("state") or {}
+            status = VIBE_SCHEMA["statuses"].get(state.get("status"))
+            if state.get("status") == "completed" and (state.get("output") or {}).get("type") == "error":
+                status = "failed"
+            if not status or not isinstance(stamp, int) or not self.started_ms <= stamp <= 253402300799000:
+                continue
+            key = (entry.get("id"), status)
+            if key in self.seen:
+                continue
+            self.seen.append(key)
+            name = VIBE_SCHEMA["tools"].get(detail.get("toolName"))
+            label = tool_label({"name": name, "arguments": detail.get("input")})
+            self.events.append(dict(at=datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat(),
+                                    action=label, status=status))
+
+    def follow(self, journal):
+        for segment in sorted(journal.glob("*.jsonl")):
+            if (not segment.stem.isdigit() or segment.is_symlink()
+                    or self.segment and segment.name < self.segment
+                    or segment.stat().st_mtime * 1000 < self.started_ms):
+                continue
+            if self.segment != segment.name:
+                self.segment, self.offset = segment.name, 0
+            self.read_new(segment)
+
+
+def vibe_journal(state, started):
+    project, candidate = state["project"], state["candidate"]
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", value) for value in (project, candidate)):
+        return None
+    profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
+    profile = profiles[candidate]
+    volume = f"{project}_{candidate}_vibe"
+    session = str(UUID(profile["vibe_session"]) if profile.get("vibe_session") else uuid5(NAMESPACE_URL, volume))
+    volumes = Path(os.environ.get("BENCHMARK_PODMAN_VOLUMES", Path.home() / ".local/share/containers/storage/volumes"))
+    roots = []
+    access = state.get("access")
+    if access != "mistral_oauth":
+        roots.append(volumes / volume / "_data/logs/session")
+    oauth = profile.get("access", {}).get("mistral_oauth", {})
+    if access in (None, "mistral_oauth") and oauth.get("sessions"):
+        roots.append(Path(oauth["sessions"]))
+    matches = []
+    for root in roots:
+        journal = root / "unified" / session / "journal"
+        if root.is_absolute() and journal.resolve().is_relative_to(root.resolve()) and any(
+                p.stat().st_mtime >= started.timestamp() for p in journal.glob("*.jsonl") if not p.is_symlink()):
+            matches.append(journal)
+    return matches[0] if len(matches) == 1 else None
+
+
 def main():
     key = session = published = None
     activity = Activity()
     while True:
         try:
             state = json.loads(STATE.read_bytes())
-            active = state.get("status") == "running" and state.get("phase") == "Running Pi"
+            active = state.get("status") == "running" and state.get("phase") in ("Running Pi", "Running Vibe")
             current = (state["id"], state.get("log_url")) if active else None
             if current != key:
-                key, session, activity = current, None, Activity()
-            if key and key[1]:
-                if session is None:
+                key, session = current, None
+                if key and key[1]:
                     stamp = key[1].rsplit("-", 1)[-1]
                     started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
-                    session = session_for(state, started, activity)
+                    activity = VibeActivity(started) if state["phase"] == "Running Vibe" else Activity()
+            if key and key[1]:
+                if session is None:
+                    session = (vibe_journal(state, started) if isinstance(activity, VibeActivity)
+                               else session_for(state, started, activity))
                 if session:
-                    activity.read_new(session)
+                    if isinstance(activity, VibeActivity):
+                        activity.follow(session)
+                    else:
+                        activity.read_new(session)
             payload = dict(loop=key[0], log=key[1], events=list(activity.events)) if key else {}
             if payload != published:
                 temp = SNAPSHOT.with_suffix(".tmp")

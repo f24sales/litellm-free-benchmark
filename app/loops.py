@@ -184,7 +184,8 @@ def _execute(state, candidates):
                 before = results.inventory(workspace)
                 started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
                 platform = started.get("platform", "pi")
-                update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
+                update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
+                       access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), "litellm_api"), model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
             code = proc.wait()
             with _guard:
                 if _cancel_loop:
