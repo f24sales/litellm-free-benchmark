@@ -197,11 +197,21 @@ def prepare(root, project, candidate, *, scheme=False):
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, *([] if oauth or native else ["--env-file", str(env)]),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
+    stage_target = f"/instructions/{stage.name}"
+    args.extend(["-v", f"{stage}:{stage_target}:ro"])
+    prompt = f"Read {stage_target} with your file tool, then carry out the selected stage in /workspace."
+    helper = stage.parent / "mcprep_ready.py"
+    if project.get("stages_dir") and helper.is_file() and not helper.is_symlink():
+        args.extend(["-v", f"{helper}:/instructions/mcprep_ready.py:ro"])
     area = area_path(root, project, candidate)
     if area.parent.is_dir():
         if not area.is_dir():
             raise HTTPException(409, "Candidate data directory is missing")
         args.extend(["-v", f"{area}:/data:ro", "-e", "BENCHMARK_DATA_DIR=/data"])
+        inputs = [f"/data/{name}" for name in ("spec.json", "passfile.json", "init.txt", "INFRAPROMPT.txt")
+                  if (area / name).is_file()]
+        if inputs:
+            prompt += " Read-only candidate references: " + ", ".join(inputs) + ". Follow the selected stage for this pass."
         for shared in workspace.glob("gen-map_Export_*/areas"):
             if shared.is_dir():
                 args.extend(["--tmpfs", f"/workspace/{shared.relative_to(workspace)}:ro,size=4k"])
@@ -251,9 +261,9 @@ def prepare(root, project, candidate, *, scheme=False):
     owner = project["name"] + "/" + name
     # Podman captures the inode of a single-file bind when creating the container.
     stat = catalog.stat()
-    digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino]).encode()
+    digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino, stage.stat().st_ino,
+                                     helper.stat().st_ino if helper.is_file() else None]).encode()
                             + env.read_bytes()).hexdigest()
-    prompt = stage.read_text()
     if scheme:
         prompt = prompt.rstrip() + "\n\n" + SCHEME_PROMPT
     argv = shlex.split(project["exec_command"])

@@ -38,9 +38,11 @@ class CandidateSessionTests(unittest.TestCase):
             area = root / "data/areas/demo/plot"
             area.mkdir(parents=True)
             _, _, _, args, argv, _ = runner.prepare(root, project, c)
-            self.assertEqual(argv[-1], "current task")
+            self.assertIn("/instructions/stage1.txt", argv[-1])
+            self.assertNotIn("current task", argv[-1])
+            self.assertIn(f"{workspace}/stage1.txt:/instructions/stage1.txt:ro", args)
             scheme_prompt = runner.prepare(root, project, c, scheme=True)[4][-1]
-            self.assertEqual(scheme_prompt, "current task\n\n" + runner.SCHEME_PROMPT)
+            self.assertEqual(scheme_prompt, argv[-1] + "\n\n" + runner.SCHEME_PROMPT)
             self.assertIn(f"{area}:/data:ro", args)
             self.assertIn(f"{workspace}:/workspace:rw", args)
             self.assertIn("demo_plot:/home/builder/.pi:nocopy", args)
