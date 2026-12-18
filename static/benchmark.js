@@ -446,10 +446,21 @@ el("cancel-loop").onclick = async () => {
   } catch (error) { el("network").textContent = error.message; }
 };
 
+let monitoredStart = NaN;
+function candidateStart(run) {
+  const prepared = Date.parse(run.step_started);
+  // A run adopted during a rolling upgrade can have an earlier launch log.
+  const stamp = /-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\.log$/.exec(run.log_url || "");
+  if (stamp) {
+    const launch = Date.parse(stamp[1]+"-"+stamp[2]+"-"+stamp[3]+"T"+stamp[4]+":"+stamp[5]+":"+stamp[6]+"Z");
+    if (!Number.isFinite(prepared) || launch + 1000 <= prepared) return launch;
+  }
+  return prepared;
+}
 function elapsed(){
-  if(!state.started)return "";
-  const end=state.finished?Date.parse(state.finished):Date.now();
-  const sec=Math.max(0,Math.floor((end-Date.parse(state.started))/1000));
+  if (!Number.isFinite(monitoredStart)) return "";
+  const end = state.finished ? Date.parse(state.finished) : Date.now();
+  const sec = Math.max(0, Math.floor((end - monitoredStart) / 1000));
   return Math.floor(sec/60)+"m "+String(sec%60).padStart(2,"0")+"s elapsed";
 }
 const actions = ["Preparing", "Running Pi", "Collecting output", "Publishing to GitHub"];
@@ -583,6 +594,7 @@ function monitor(loop) {
 
 function render(loop) {
   const s = monitor(loop);
+  monitoredStart = s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
   markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);

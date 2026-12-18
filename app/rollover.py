@@ -30,7 +30,7 @@ class RetiringRun:
             if state.get("id") != self.id:
                 raise HTTPException(409, "Outgoing loop changed")
             with loops._changed:
-                job.update({k: state[k] for k in ("model", "stage", "log_url", "platform", "phase", "output")
+                job.update({k: state[k] for k in ("model", "stage", "log_url", "platform", "phase", "output", "step_started")
                             if k in state})
                 persist()
             if state["status"] == "succeeded":
