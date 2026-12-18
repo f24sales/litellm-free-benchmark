@@ -617,6 +617,14 @@ function capacityControls() {
     el("maxc").value = savedCapacity;
   }
   const ceiling = state.status === "running" ? state.capacity?.maximum ?? savedCapacity : 100;
+  const active = state.active_runs?.length ?? (state.candidate ? 1 : 0);
+  let status = "";
+  if (state.status === "running" && savedCapacity) {
+    status = active + " active · Limit " + savedCapacity + ".";
+    if (state.queue_size === 1 && active === 1) status += " Only one candidate is in this loop. Its turns run in sequence.";
+    else if (state.capacity && ceiling === savedCapacity) status += " No additional candidate is ready.";
+  }
+  el("capacity-status").textContent = status;
   const current = Number(el("maxc").value);
   const floor = state.status === "running" ? savedCapacity : 1;
   el("capacity-down").disabled = !savedCapacity || current <= floor || capacityPending;
