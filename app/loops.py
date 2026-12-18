@@ -1,4 +1,4 @@
-"""Run selected candidates sequentially and retain the latest public progress."""
+"""Schedule selected candidates and track their individual run states."""
 import copy
 from datetime import datetime, timezone
 import json
@@ -12,12 +12,10 @@ from fastapi import HTTPException
 from . import runner, results
 
 _guard = threading.RLock()
+_changed = threading.Condition(_guard)
+_git = threading.Lock()
+_cancelled_logs = set()
 _cancel_loop = False
-_cancel_candidate = False
-
-
-class LoopCancelled(Exception):
-    pass
 
 _active = False
 _state_file = runner.DATA / "last-loop.json"
@@ -46,6 +44,10 @@ def status():
         if state["status"] == "running" and not _active:
             state.update(status="interrupted", detail="Runner restarted. Check the last candidate before retrying.")
             _save(state)
+        if state["status"] == "running":
+            current = runner.runtime()["max_containers"]
+            extra = 0 if _cancel_loop or state.get("failure") else max(0, len(upcoming(state, 100)) - len(upcoming(state, current)))
+            state["capacity"] = {"current": current, "maximum": min(100, current + extra)}
         return state
 
 
@@ -57,25 +59,27 @@ def settings(name, cand, stage=None, reset=False):
 
 
 def cancel(loop_id, scope, log_url=None):
-    global _cancel_loop, _cancel_candidate
+    global _cancel_loop
     with _guard:
         state = _read()
         if not _active or state["id"] != loop_id or state["status"] != "running":
             raise HTTPException(409, "Loop is no longer active")
-        running = state["phase"] in ("Running Pi", "Running Vibe")
+        jobs = state.get("active_runs", [])
         if scope not in ("loop", "candidate"):
             raise HTTPException(400, "Invalid cancellation scope")
-        if scope == "candidate" and (not running or log_url != state["log_url"]):
-            raise HTTPException(409, "Candidate run has changed")
-        if state.get("cancelling") == "loop":
-            return state
-        if running:
-            runner.stop_candidate(state["candidate"], state["log_url"].rsplit("/", 1)[1])
+        if scope == "candidate":
+            jobs = [job for job in jobs if job.get("log_url") == log_url and log_url
+                    and job["phase"] in ("Running Pi", "Running Vibe")]
+            if len(jobs) != 1:
+                raise HTTPException(409, "Candidate run has changed")
         if scope == "loop":
             _cancel_loop = True
-        else:
-            _cancel_candidate = True
-        state["cancelling"] = scope
+            state["cancelling"] = "loop"
+        for job in jobs:
+            if job["phase"] in ("Running Pi", "Running Vibe"):
+                runner.stop_candidate(job["candidate"], job["log_url"].rsplit("/", 1)[1])
+                _cancelled_logs.add(job["log_url"])
+        _changed.notify_all()
         _save(state)
         return state
 
@@ -90,12 +94,13 @@ def change_mode(loop_id, mode, runs, remaining=False):
             state["total"] = max(1, state.get("position", 0)) + runs
             state["rounds"] = (state["total"] + state["queue_size"] - 1) // state["queue_size"]
         _save(state)
+        _changed.notify_all()
         return state
 
 
 def continue_completed(loop_id, mode, turns):
     """Continue the last single-candidate run only after its successful commit."""
-    global _active, _cancel_loop, _cancel_candidate
+    global _active, _cancel_loop
     with _guard:
         state = _read()
         if (state.get("id") != loop_id or state.get("status") != "succeeded"
@@ -109,7 +114,7 @@ def continue_completed(loop_id, mode, turns):
         state.update(status="running", phase="Queued", mode=mode, queue_size=1,
                      rounds=1 + turns, total=None if mode == "infinite" else 1 + turns)
         _save(state)
-        _active, _cancel_loop, _cancel_candidate = True, False, False
+        _active, _cancel_loop = True, False
         threading.Thread(target=_execute, args=(copy.deepcopy(state), queue, 1), daemon=True).start()
         return state
 
@@ -127,7 +132,7 @@ def set_mode(state, mode, runs):
 
 
 def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop"):
-    global _active, _cancel_loop, _cancel_candidate
+    global _active, _cancel_loop
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
     if commit is not True:
@@ -161,81 +166,169 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
         state["queue_size"] = len(queue)
+        state["queue"] = queue
         set_mode(state, mode, runs)
         _save(state)
-        _cancel_loop = _cancel_candidate = False
+        _cancel_loop = False
         _active = True
         try:
             threading.Thread(target=_execute, args=(copy.deepcopy(state), queue), daemon=True).start()
         except RuntimeError:
             _active = False
+            _changed.notify_all()
             raise
         return state
 
 
+def upcoming(state, maximum):
+    """Return immediately runnable queue positions in order."""
+    queue = state.get("queue", [])
+    active = state.get("active_runs", [])
+    busy = {job["candidate"] for job in active}
+    owned_logs = {job.get("log_url") for job in active}
+    external = [job for job in runner.health()["running"] if job["log_url"] not in owned_logs]
+    busy.update(job["candidate"] for job in external)
+    slots = maximum - len(active) - len(external)
+    position = state.get("position", 0)
+    ready = []
+    while queue and len(ready) < slots and (state["total"] is None or position < state["total"]):
+        project, candidate = queue[position % len(queue)]
+        if candidate in busy:
+            break
+        ready.append((project, candidate))
+        busy.add(candidate)
+        position += 1
+    return ready
+
+
+def capacity(maximum, preview=False, expected=None):
+    if type(maximum) is not int or not 1 <= maximum <= 100:
+        raise HTTPException(400, "Choose between 1 and 100 parallel runs")
+    with _changed:
+        state = _read()
+        current = runner.runtime()["max_containers"]
+        running = state["status"] == "running" and _active
+        if running and maximum < current:
+            raise HTTPException(409, "Only increases are available during a loop")
+        jobs = upcoming(state, maximum) if running and maximum > current and not _cancel_loop and not state.get("failure") else []
+        if running and maximum > current and len(jobs) < maximum - current:
+            raise HTTPException(409, "There are no more selected candidates ready to run")
+        offer = dict(loop=state.get("id") if running else None, previous=current, maximum=maximum,
+                     jobs=[list(job) for job in jobs])
+        if preview:
+            return offer
+        if expected != offer and (expected is not None or jobs):
+            raise HTTPException(409, "The queue changed. Review the parallel run count again.")
+        runner.save_runtime({"max_containers": maximum})
+        _changed.notify_all()
+        return {"max_containers": maximum}
+
+
 def _execute(state, candidates, position=0):
-    global _active, _cancel_loop, _cancel_candidate
-    def update(**fields):
-        with _guard:
-            if _cancel_loop and fields.get("status") not in ("cancelled", "failed"):
-                raise LoopCancelled()
-            state.update(_read())
-            state.update(fields)
-            _save(state)
-    try:
-        while True:
-            with _guard:
-                state.update(_read())
-                if state["total"] is not None and position >= state["total"]:
-                    update(status="finished_with_skips" if state.get("skipped") else "succeeded",
-                           phase="Finished", finished=now())
-                    break
-                iteration, slot = divmod(position, len(candidates))
-                iteration += 1
-                position += 1
-                name, cand = candidates[slot]
-                update(round=iteration, position=position, project=name, candidate=cand, model=None,
-                       phase="Preparing", step_started=now(), stage=None, output=None, log_url=None)
-                if _cancel_loop:
-                    raise LoopCancelled()
-                project = runner.load_project(name)
-                candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
-                if candidate is None:
-                    raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
+    global _active
+    active = {}
+    state.update(queue=candidates, position=position, active_runs=[])
+    failure = None
+
+    def persist(**fields):
+        disk = _read()
+        for key in ("total", "rounds", "mode", "cancelling"):
+            if key in disk:
+                state[key] = disk[key]
+        state["active_runs"] = list(active.values())
+        if active:
+            state.update(next(iter(active.values())))
+        state.update(fields)
+        _save(state)
+
+    def perform(job):
+        nonlocal failure
+        name, cand = job["project"], job["candidate"]
+        try:
+            project = runner.load_project(name)
+            candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
+            if candidate is None:
+                raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
+            workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
+            with _git:
                 repo = results.private_repo(project)
-                workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
-                before = results.inventory(workspace)
+            before = results.inventory(workspace)
+            with _changed:
+                if _cancel_loop:
+                    return
                 started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
                 platform = started.get("platform", "pi")
-                update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
-                       access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), "litellm_api"), model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
+                job.update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
+                           access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), "litellm_api"),
+                           model=started.get("model", candidate["model"]), stage=started["stage"],
+                           log_url="/api/logs/" + started["log"])
+                persist()
             code = proc.wait()
-            with _guard:
+            with _changed:
                 if _cancel_loop:
-                    raise LoopCancelled()
-                if _cancel_candidate:
-                    _cancel_candidate = False
-                    update(phase="Candidate cancelled", skipped=state.get("skipped", 0) + 1,
-                           last_cancelled={"candidate": cand, "round": iteration})
-                    continue
-                update(phase="Collecting output" if not code else f"{platform.title()} failed")
-            if code:
-                detail = runner.model_error(runner.DATA / "logs" / started["log"])
-                raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
-            run_id = f"{state['id']}-{iteration:03d}"
-            meta = dict(project=name, candidate=cand, model=started.get("model", candidate["model"]), stage=started["stage"],
-                        started=started["started"], finished=now(), round=iteration)
-            directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
-            update(phase="Publishing to GitHub", output=str(directory))
-            sha = results.publish_snapshot(repo, directory)
-            entry = dict(candidate=cand, round=iteration, files=count, commit=sha, path=str(directory))
-            update(completed=state["completed"]+1, recent=(state["recent"]+[entry])[-10:])
-    except LoopCancelled:
-        update(status="cancelled", phase="Cancelled", finished=now())
-    except Exception as exc:
-        logging.exception("Benchmark loop failed")
-        detail = exc.detail if isinstance(exc, HTTPException) else "Runner operation failed. See the runner journal."
-        update(status="failed", detail=detail, finished=now())
-    finally:
-        with _guard:
+                    return
+                if job["log_url"] in _cancelled_logs:
+                    state["skipped"] = state.get("skipped", 0) + 1
+                    return
+                if code:
+                    detail = runner.model_error(runner.DATA / "logs" / started["log"])
+                    raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
+                job["phase"] = "Collecting output"
+                persist()
+            run_id = f"{state['id']}-{job['round']:03d}"
+            meta = dict(project=name, candidate=cand, model=job["model"], stage=job["stage"],
+                        started=started["started"], finished=now(), round=job["round"])
+            with _git:
+                directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
+                with _changed:
+                    job.update(phase="Publishing to GitHub", output=str(directory))
+                    persist()
+                sha = results.publish_snapshot(repo, directory)
+            with _changed:
+                entry = dict(candidate=cand, round=job["round"], files=count, commit=sha, path=str(directory))
+                state["completed"] += 1
+                state["recent"] = (state["recent"] + [entry])[-10:]
+        except Exception as exc:
+            logging.exception("Benchmark candidate failed")
+            with _changed:
+                failure = exc.detail if isinstance(exc, HTTPException) else "Candidate failed. See the runner journal."
+                state["failure"] = failure
+        finally:
+            with _changed:
+                _cancelled_logs.discard(job.get("log_url"))
+                del active[job["slot"]]
+                persist()
+                _changed.notify_all()
+
+    with _changed:
+        try:
+            persist()
+            while True:
+                persist()
+                ready = [] if _cancel_loop or failure else upcoming(state, runner.runtime()["max_containers"])
+                for name, cand in ready:
+                    position = state["position"]
+                    job = dict(slot=position + 1, project=name, candidate=cand, round=1 + position // len(candidates),
+                               phase="Preparing", step_started=now(), log_url=None, stage=None, model=None, output=None)
+                    active[position + 1] = job
+                    state["position"] += 1
+                    try:
+                        threading.Thread(target=perform, args=(job,), daemon=True).start()
+                    except RuntimeError:
+                        del active[position + 1]
+                        failure = "Cannot start candidate worker"
+                        break
+                persist()
+                if not active:
+                    if not failure and not _cancel_loop and (state["total"] is None or state["position"] < state["total"]):
+                        _changed.wait(timeout=1)
+                        continue
+                    break
+                _changed.wait()
+            outcome = ("cancelled" if _cancel_loop else "failed" if failure else
+                       "finished_with_skips" if state.get("skipped") else "succeeded")
+            persist(status=outcome, phase="Cancelled" if _cancel_loop else "Failed" if failure else "Finished",
+                    detail=failure, finished=now())
+        finally:
             _active = False
+            _changed.notify_all()

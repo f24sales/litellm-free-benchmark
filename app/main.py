@@ -48,7 +48,9 @@ class CandidateIn(BaseModel):
 
 
 class RuntimeIn(BaseModel):
-    max_containers: int
+    max_containers: int = Field(ge=1, le=100)
+    preview: bool = False
+    expected: dict | None = None
 
 
 
@@ -119,7 +121,7 @@ def add_candidate(name: str, cand: CandidateIn):
 
 @app.put("/api/runtime", dependencies=[Depends(auth)])
 def runtime(body: RuntimeIn):
-    return call("runtime", maximum=body.max_containers)
+    return call("runtime", maximum=body.max_containers, preview=body.preview, expected=body.expected)
 
 
 @app.post("/api/projects/{name}/candidates/{cand}/run", dependencies=[Depends(auth)])
@@ -160,11 +162,17 @@ class LoopIn(BaseModel):
 @app.get("/api/loop", dependencies=[Depends(auth)])
 def loop_status():
     state = call("loopStatus")
-    if state.get("status") == "running" and state.get("phase") in ("Running Pi", "Running Vibe"):
+    if state.get("status") == "running":
         try:
             snapshot = json.loads(Path("/run/benchmark-live/activity.json").read_bytes())
-            if snapshot.get("loop") == state["id"] and snapshot.get("log") == state.get("log_url"):
-                state["live_events"] = snapshot.get("events", [])
+            if snapshot.get("loop") == state["id"]:
+                logs = snapshot.get("logs", {})
+                for job in [state, *state.get("active_runs", [])]:
+                    url = job.get("log_url")
+                    if url in logs:
+                        job["live_events"] = logs[url]
+                    elif url and url == snapshot.get("log"):
+                        job["live_events"] = snapshot.get("events", [])
         except (OSError, ValueError):
             pass
     return mode_handoff.view(state)

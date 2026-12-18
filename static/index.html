@@ -12,7 +12,10 @@
 <label title="Repeat until stopped"><input type="radio" name="mode" value="infinite">∞ Infinite</label></div></div>
 <div class="controls"><label id="turns-control"><span id="rounds-label">Rounds</span> <input id="rounds" type="number" value="1" min="1" max="100" required></label>
 <label class="scheme-option"><input id="scheme" type="checkbox" aria-describedby="scheme-tip"> Scheme<span id="scheme-tip" role="tooltip">{{scheme_prompt}}</span></label></div>
-<div class="controls"><button id="start" type="submit" disabled><span id="wheel" class="wheel" hidden></span><span id="start-label">Start</span></button><button type="button" class="secondary" id="cancel-loop" hidden>Cancel</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
+<div class="controls"><button id="start" type="submit" disabled><span id="wheel" class="wheel" hidden></span><span id="start-label">Start</span></button><button type="button" class="secondary" id="cancel-loop" hidden>Cancel</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form>
+<div class="controls capacity"><span id="capacity-label">Parallel runs</span><button type="button" class="secondary" id="capacity-down" aria-label="Decrease parallel runs">−</button><output id="maxc" aria-labelledby="capacity-label">1</output><button type="button" class="secondary" id="capacity-up" aria-label="Increase parallel runs">+</button><button type="button" id="save" disabled>Save</button></div>
+<p id="settings-message" role="status"></p>
+<fieldset id="monitor-runs" hidden><legend>Monitor run</legend><div></div></fieldset></section>
 <section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><strong id="phase">Connecting…</strong></div>
 <p id="step"></p><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><ol id="live-list"></ol></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
@@ -22,8 +25,7 @@
 <details><summary>Collect output · <span id="collect-status"></span></summary><p id="collect-detail"></p></details>
 <details><summary>Publish to GitHub · <span id="publish-status"></span></summary><p id="publish-detail"></p></details>
 </details><div id="results"></div></section></div>
-<details class="settings panel"><summary>Runner settings</summary><div class="controls"><label>Maximum containers <select id="maxc"><option>1</option><option>2</option></select></label><button type="button" class="secondary" id="save">Save</button></div>
-<p id="settings-message" role="status"></p></details>
+
 </main>
 <dialog id="new-plot" aria-labelledby="plot-title"><form id="plot-form">
 <div class="dialog-heading"><div><small id="plot-project"></small><h2 id="plot-title">Add candidate</h2></div><button type="button" class="secondary" id="close-plot" aria-label="Close">×</button></div>

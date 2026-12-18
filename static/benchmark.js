@@ -135,7 +135,9 @@ form.onsubmit = async event => {
 };
 const planDialog = el("stage-plan");
 el("close-plan").onclick = () => planDialog.close();
-function markStageRuns(status) {
+function markStageRuns(loop) {
+  const job = loop.active_runs?.find(item => item.project === planDialog.dataset.project && item.candidate === planDialog.dataset.candidate);
+  const status = job ? {...loop, ...job} : loop;
   if (!planDialog.open) return;
   const executing = status.status === "running" && ["Running Pi", "Running Vibe"].includes(status.phase)
     && status.project === planDialog.dataset.project && status.candidate === planDialog.dataset.candidate;
@@ -412,7 +414,7 @@ el("rounds").onchange = () => {
 };
 el("cancel-loop").onclick = async () => {
   const {id, log_url, candidate, round} = state;
-  const detail = candidate ? "Stop " + candidate + " and cancel all remaining turns in this loop." : "Stop this loop and cancel all remaining turns.";
+  const detail = state.active_runs?.length > 1 ? "Stop all active runs and cancel all remaining turns in this loop." : candidate ? "Stop " + candidate + " and cancel all remaining turns in this loop." : "Stop this loop and cancel all remaining turns.";
   if (!await confirmAction("Cancel this run?", detail, "Cancel run", "Keep running")) return;
   if (state.status !== "running" || state.id !== id || state.round !== round || state.log_url !== log_url) {
     el("network").textContent = "The run changed while the dialog was open.";
@@ -522,8 +524,34 @@ function renderLive(s) {
   }));
 }
 
-function render(s) {
-  markStageRuns(s);
+let monitored = "", runListSignature = "";
+function monitor(loop) {
+  const jobs = loop.active_runs || [];
+  const key = job => loop.id + ":" + job.slot;
+  const job = jobs.find(job => key(job) === monitored) || jobs[0];
+  const box = el("monitor-runs");
+  box.hidden = jobs.length < 2;
+  const signature = JSON.stringify(jobs.map(j => [key(j), j.project, j.candidate, j.round]));
+  if (signature !== runListSignature) {
+    runListSignature = signature;
+    const items = jobs.map(item => {
+      const label = document.createElement("label"), radio = document.createElement("input");
+      radio.type = "radio"; radio.name = "monitor"; radio.value = key(item);
+      radio.onchange = () => { monitored = radio.value; render(state); };
+      label.append(radio, item.project + " / " + item.candidate + " · Round " + item.round);
+      return label;
+    });
+    box.querySelector("div").replaceChildren(...items);
+  }
+  if (!job) return loop;
+  monitored = key(job);
+  for (const radio of box.querySelectorAll("input")) radio.checked = radio.value === monitored;
+  return {...loop, live_events:[], ...job};
+}
+
+function render(loop) {
+  const s = monitor(loop);
+  markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);
   renderActions(s);
@@ -532,7 +560,7 @@ function render(s) {
       el("rounds").value = Math.max(1, Math.min(100, (s.total || 0) - (s.position || 0)));
     selectedMode = s.mode;
   }
-  state=s; const running=s.status==="running", idle=s.status==="idle";
+  state=loop; capacityControls(); const running=s.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
@@ -582,8 +610,41 @@ el("loop-form").addEventListener("submit",async e=>{
   finally{submitting=false;revision++;render(state);}
 });
 el("rounds").addEventListener("input",plan);
-el("save").addEventListener("click",async()=>{try{await request("/api/runtime","PUT",{max_containers:+el("maxc").value});el("settings-message").textContent="Settings saved.";}catch(e){el("settings-message").textContent=e.message;}});
+let savedCapacity = null, capacityPending = false;
+function capacityControls() {
+  if (state.capacity && state.capacity.current !== savedCapacity) {
+    savedCapacity = state.capacity.current;
+    el("maxc").value = savedCapacity;
+  }
+  const ceiling = state.status === "running" ? state.capacity?.maximum ?? savedCapacity : 100;
+  const current = Number(el("maxc").value);
+  const floor = state.status === "running" ? savedCapacity : 1;
+  el("capacity-down").disabled = !savedCapacity || current <= floor || capacityPending;
+  el("capacity-up").disabled = !savedCapacity || current >= ceiling || capacityPending;
+  el("save").disabled = !savedCapacity || current === savedCapacity || current < floor || current > ceiling || capacityPending;
+}
+for (const [id, delta] of [["capacity-up", 1], ["capacity-down", -1]]) {
+  el(id).onclick = () => { el("maxc").value = Number(el("maxc").value) + delta; capacityControls(); };
+}
+el("save").onclick = async () => {
+  const maximum = Number(el("maxc").value);
+  capacityPending = true;
+  capacityControls();
+  try {
+    const offer = await request("/api/runtime", "PUT", {max_containers:maximum, preview:true});
+    const names = offer.jobs.map(([project,candidate]) => project + " / " + candidate);
+    const count = names.length;
+    const detail = count ? "This will start " + count + " new run" + (count === 1 ? "" : "s") + " now. " + names.join(", ")
+      : "This will start 0 new runs now.";
+    if (!await confirmAction("Set parallel runs to " + maximum + "?", detail, "Save", "Go back")) return;
+    const result = await request("/api/runtime", "PUT", {max_containers:maximum, expected:offer});
+    savedCapacity = result.max_containers;
+    if (state.capacity) state.capacity = {...state.capacity, current:savedCapacity};
+    el("settings-message").textContent = "Parallel runs set to " + savedCapacity + ".";
+  } catch (error) { el("settings-message").textContent = error.message; }
+  finally { capacityPending = false; capacityControls(); }
+};
 loadProjects().catch(e=>{el("projects").textContent=e.message;});
-request("/health").then(h=>{el("maxc").value=h.runtime.max_containers;}).catch(e=>{el("settings-message").textContent=e.message;});
+request("/health").then(h=>{savedCapacity=h.runtime.max_containers;el("maxc").value=savedCapacity;capacityControls();}).catch(e=>{el("settings-message").textContent=e.message;});
 setInterval(()=>{if(state.status==="running")el("elapsed").textContent=elapsed();},1000);
 poll();

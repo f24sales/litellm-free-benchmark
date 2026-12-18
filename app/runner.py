@@ -44,7 +44,9 @@ def runtime() -> dict:
 
 def save_runtime(cfg: dict):
     DATA.mkdir(parents=True, exist_ok=True)
-    RUNTIME.write_text("".join(f"{k}: {v}\n" for k, v in cfg.items()))
+    with tempfile.NamedTemporaryFile("w", dir=RUNTIME.parent, delete=False) as out:
+        out.writelines(f"{k}: {v}\n" for k, v in cfg.items())
+    os.replace(out.name, RUNTIME)
 
 
 def load_project(name: str) -> dict:
@@ -114,17 +116,15 @@ class CandidateIn(BaseModel):
     workspace: str
 
 
-class RuntimeIn(BaseModel):
-    max_containers: int
-
-
 def health():
     now = datetime.now(timezone.utc)
+    with _lock:
+        entries = list(_running.items())
     running = [{"candidate": k, "container": v["container"],
                 "started": v["started"].isoformat(),
                 "duration_s": int((now - v["started"]).total_seconds()),
                 "log": Path(v["log"]).name, "log_url": "/api/logs/" + Path(v["log"]).name}
-               for k, v in _running.items() if v["proc"].poll() is None]
+               for k, v in entries if v["proc"].poll() is None]
     return {"status": "ready", "running": running, "runtime": runtime()}
 
 
@@ -277,15 +277,6 @@ def stop_candidate(cand, log):
         elif podman(["stop", "-t", "5", run["container"]]).returncode == 0:
             return
         raise HTTPException(502, "Could not stop the candidate container")
-
-
-def set_runtime(body: RuntimeIn):
-    if body.max_containers not in (1, 2):
-        raise HTTPException(400, "max_containers must be 1 or 2")
-    cfg = runtime()
-    cfg["max_containers"] = body.max_containers
-    save_runtime(cfg)
-    return cfg
 
 
 def launch_disposable(plan, logfile):

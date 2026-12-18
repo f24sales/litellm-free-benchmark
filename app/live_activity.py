@@ -245,29 +245,40 @@ def vibe_journal(state, started):
 
 
 def main():
-    key = session = published = None
-    activity = Activity()
+    readers = {}
+    published = None
     while True:
         try:
             state = json.loads(STATE.read_bytes())
-            active = state.get("status") == "running" and state.get("phase") in ("Running Pi", "Running Vibe")
-            current = (state["id"], state.get("log_url")) if active else None
-            if current != key:
-                key, session = current, None
-                if key and key[1]:
-                    stamp = key[1].rsplit("-", 1)[-1]
-                    started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
-                    activity = VibeActivity(started) if state["phase"] == "Running Vibe" else Activity()
-            if key and key[1]:
-                if session is None:
-                    session = (vibe_journal(state, started) if isinstance(activity, VibeActivity)
-                               else session_for(state, started, activity))
-                if session:
-                    if isinstance(activity, VibeActivity):
-                        activity.follow(session)
-                    else:
-                        activity.read_new(session)
-            payload = dict(loop=key[0], log=key[1], events=list(activity.events)) if key else {}
+            logs = {}
+            current = {}
+            for job in state.get("active_runs", [state]):
+                log = job.get("log_url")
+                if state["status"] != "running" or job.get("phase") not in ("Running Pi", "Running Vibe") or not log:
+                    continue
+                key = (state["id"], log)
+                stamp = log.rsplit("-", 1)[-1]
+                started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
+                if key in readers:
+                    activity, session = readers[key]
+                else:
+                    activity = VibeActivity(started) if job["phase"] == "Running Vibe" else Activity()
+                    session = None
+                try:
+                    if session is None:
+                        session = (vibe_journal(job, started) if isinstance(activity, VibeActivity)
+                                   else session_for(job, started, activity))
+                    if session:
+                        if isinstance(activity, VibeActivity):
+                            activity.follow(session)
+                        else:
+                            activity.read_new(session)
+                except (OSError, ValueError, KeyError, TypeError):
+                    session = None
+                current[key] = (activity, session)
+                logs[log] = list(activity.events)
+            readers = current
+            payload = dict(loop=state["id"], logs=logs) if logs else {}
             if payload != published:
                 temp = SNAPSHOT.with_suffix(".tmp")
                 temp.write_text(json.dumps(payload))

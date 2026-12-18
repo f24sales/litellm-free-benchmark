@@ -1,0 +1,55 @@
+import threading
+from unittest.mock import Mock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app import loops
+
+
+def test_confirm_raise_and_monitor_two_real_workers(tmp_path):
+    entered = {name: threading.Event() for name in ("left", "right")}
+    release = threading.Event()
+    project = dict(name="demo", roots={"workspace": str(tmp_path)}, candidates=[
+        dict(name=name, model="test", workspace=str(tmp_path / name)) for name in entered])
+
+    def launch(name, cand, **kwargs):
+        entered[cand].set()
+        proc = Mock()
+        proc.wait.side_effect = lambda: 0 if release.wait(5) else 1
+        return dict(started=loops.now(), log=cand + ".log", stage="stage1.txt"), proc
+
+    capacity = {"max_containers": 1}
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.runner, "runtime", return_value=capacity), \
+         patch.object(loops.runner, "save_runtime", side_effect=capacity.update), \
+         patch.object(loops.runner, "start_candidate", side_effect=launch), \
+         patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
+         patch.object(loops.results, "snapshot", return_value=("out", 1)), \
+         patch.object(loops.results, "publish_snapshot", return_value="abc"):
+        loops.start(1, ["demo"])
+        try:
+            assert entered["left"].wait(2)
+            offer = loops.capacity(2, preview=True)
+            assert offer["jobs"] == [["demo", "right"]]
+            assert not entered["right"].is_set()
+            with pytest.raises(HTTPException):
+                loops.capacity(2, expected={})
+            loops.capacity(2, expected=offer)
+            assert entered["right"].wait(2)
+            jobs = loops.status()["active_runs"]
+            assert {j["log_url"] for j in jobs} == {"/api/logs/left.log", "/api/logs/right.log"}
+            with pytest.raises(HTTPException):
+                loops.capacity(1, preview=True)
+        finally:
+            release.set()
+            with loops._changed:
+                assert loops._changed.wait_for(lambda: not loops._active, timeout=3)
+        assert loops.status()["completed"] == 2
+
+
+def test_one_candidate_cannot_be_started_twice_even_in_infinite_mode():
+    state = {"position": 1, "queue": [["demo", "plot"]], "total": None,
+             "active_runs": [{"candidate": "plot", "log_url": "/api/logs/current"}]}
+    assert loops.upcoming(state, 2) == []

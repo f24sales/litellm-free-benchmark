@@ -36,7 +36,6 @@ def test_switch_modes_and_reload_stage_before_each_run(tmp_path):
     loops.set_mode(state, "loop", 1)
     with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
          patch.object(loops, "_active", True), patch.object(loops, "_cancel_loop", False), \
-         patch.object(loops, "_cancel_candidate", False), \
          patch.object(loops.runner, "load_project", side_effect=lambda name: copy.deepcopy(project)), \
          patch.object(loops.runner, "start_candidate", side_effect=launch), \
          patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
