@@ -6,7 +6,8 @@
 <main class="wrap"><h1>Benchmark runs</h1>
 <div class="layout"><section class="panel"><h2>Start a loop</h2>
 <form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
-<div class="controls"><div class="run-modes" role="radiogroup" aria-label="Run mode">
+<p id="mode-help" class="muted" hidden>Choose how to continue after the current run.</p>
+<div class="controls"><div class="run-modes" role="radiogroup" aria-label="Run mode" aria-describedby="mode-help">
 <label><input type="radio" name="mode" value="loop" checked>Loop</label>
 <label><input type="radio" name="mode" value="once">One run</label>
 <label title="Repeat until stopped"><input type="radio" name="mode" value="infinite">∞ Infinite</label></div></div>

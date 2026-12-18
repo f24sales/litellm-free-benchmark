@@ -51,8 +51,9 @@ function plan() {
   const total=selectedMode === "once" ? 1 : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
-  if (state.status === "running") el("plan").textContent = "Choose how to continue after the current run." ;
   const running = state.status === "running";
+  el("mode-help").hidden = !running;
+  el("plan").hidden = running;
   el("turns-control").hidden = selectedMode !== "loop";
   el("rounds").disabled = selectedMode !== "loop" || savingMode;
   el("wheel").hidden = !running && !submitting;
