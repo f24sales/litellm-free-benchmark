@@ -457,11 +457,18 @@ function candidateStart(run) {
   }
   return prepared;
 }
-function elapsed(){
-  if (!Number.isFinite(monitoredStart)) return "";
-  const end = state.finished ? Date.parse(state.finished) : Date.now();
-  const sec = Math.max(0, Math.floor((end - monitoredStart) / 1000));
+function elapsed(start, end){
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
+  const sec = Math.max(0, Math.floor((end - start) / 1000));
   return Math.floor(sec/60)+"m "+String(sec%60).padStart(2,"0")+"s elapsed";
+}
+function updateTimers() {
+  const end = state.finished ? Date.parse(state.finished) : Date.now();
+  el("elapsed").textContent = elapsed(monitoredStart, end);
+  const duration = elapsed(Date.parse(state.started), end);
+  const total = el("loop-elapsed");
+  total.hidden = state.status !== "running" || !duration;
+  total.textContent = total.hidden ? "" : "Total loop time · " + duration;
 }
 const actions = ["Preparing", "Running Pi", "Collecting output", "Publishing to GitHub"];
 const actionIds = ["prepare", "pi", "collect", "publish"];
@@ -621,7 +628,7 @@ function render(loop) {
     const remaining = s.mode === "infinite" ? "∞" : Math.max(0, s.total - (s.position || 0));
     el("count").textContent = s.completed + " completed · " + remaining + " remaining after this run";
   }
-  el("elapsed").textContent=elapsed();
+  updateTimers();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
   const results=el("results");results.replaceChildren();
   if(s.recent?.length){const h=document.createElement("h3"),list=document.createElement("ul");h.textContent="Latest results";results.append(h,list);
@@ -711,5 +718,5 @@ el("save").onclick = async () => {
 };
 loadProjects().catch(e=>{el("projects").textContent=e.message;});
 request("/health").then(h=>{savedCapacity=h.runtime.max_containers;el("maxc").value=savedCapacity;capacityControls();}).catch(e=>{el("settings-message").textContent=e.message;});
-setInterval(()=>{if(state.status==="running")el("elapsed").textContent=elapsed();},1000);
+setInterval(() => { if (state.status === "running") updateTimers(); }, 1000);
 poll();
