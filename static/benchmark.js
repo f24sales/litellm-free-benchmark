@@ -1,5 +1,20 @@
 "use strict";
 const el = id => document.getElementById(id);
+function confirmAction(title, detail, accept, back) {
+  const dialog = el("confirm-action");
+  if (dialog.open) return Promise.resolve(false);
+  el("confirm-title").textContent = title;
+  el("confirm-detail").textContent = detail;
+  el("confirm-accept").textContent = accept;
+  el("confirm-back").textContent = back;
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "accept"), {once:true});
+    dialog.showModal();
+    el("confirm-back").focus();
+  });
+}
+
 const choiceKey = "f24.benchmark.excludedPlots";
 let projects = [], state = {status:"unknown"}, submitting = false, synced = false;
 let excluded = new Set(), legacyProjects = null;
@@ -167,14 +182,15 @@ async function openStagePlan(project, candidate) {
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "remove-stage"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove Stage " + stage);
-      remove.onclick = () => {
-        if (!window.confirm("Remove Stage " + stage + " from the plan for " + candidate.name + "?")) return;
+      remove.onclick = async () => {
+        if (!await confirmAction("Remove Stage " + stage + "?", "This changes the plan for " + candidate.name + " when you save stages.", "Remove stage", "Keep stage") || remove.disabled) return;
         const pos = stages.indexOf(stage);
         stages.splice(pos, 1);
         controls.splice(pos, 1);
         field.remove();
         if (pos <= index) index = Math.max(0, index - 1);
         stepper();
+        el("stage-next").focus();
       };
       legend.append(remove);
       field.append(legend);
@@ -394,12 +410,18 @@ for (const radio of document.querySelectorAll(".run-modes input")) {
 el("rounds").onchange = () => {
   if (state.status === "running" && selectedMode === "loop") selectMode("loop");
 };
-  el("cancel-loop").onclick = async () => {
-    if (!window.confirm("Cancel the current run and stop this loop?")) return;
-    try {
-      render(await request("/api/loop/cancel", "POST", {scope:"loop", loop_id: state.id, log_url: state.log_url || null}));
-    } catch (error) { el("network").textContent = error.message; }
-  };
+el("cancel-loop").onclick = async () => {
+  const {id, log_url, candidate, round} = state;
+  const detail = candidate ? "Stop " + candidate + " and cancel all remaining turns in this loop." : "Stop this loop and cancel all remaining turns.";
+  if (!await confirmAction("Cancel this run?", detail, "Cancel run", "Keep running")) return;
+  if (state.status !== "running" || state.id !== id || state.round !== round || state.log_url !== log_url) {
+    el("network").textContent = "The run changed while the dialog was open.";
+    return;
+  }
+  try {
+    render(await request("/api/loop/cancel", "POST", {scope:"loop", loop_id:id, log_url:log_url || null}));
+  } catch (error) { el("network").textContent = error.message; }
+};
 
 function elapsed(){
   if(!state.started)return "";

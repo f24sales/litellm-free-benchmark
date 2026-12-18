@@ -46,3 +46,13 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #start:has(.wheel:not([hidden])) { opacity:1; }
 #start .wheel { width:1rem; height:1rem; border-color:#426482; border-top-color:#10243b; }
 .remove-stage { margin-inline-start: .6rem; padding: .1rem .5rem; }
+
+#confirm-action { width:min(25rem,calc(100% - 2rem)); padding:1.5rem; box-shadow:0 12px 48px #07122180; }
+#confirm-action h2 { margin:0; }
+#confirm-detail { color:var(--muted); overflow-wrap:anywhere; }
+.confirm-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.6rem; margin-top:1.5rem; }
+.confirm-actions .destructive { background:#ffb6ac; color:#381512; }
+
+.brand .wordmark { display:block; min-width:0; max-width:32rem; overflow:hidden; padding-block:8px; }
+.wordmark img { display:block; width:auto; height:24px; max-width:none; }
+.brand > img, .brand > span { flex:none; }

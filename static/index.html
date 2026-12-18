@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css">
 <script defer src="/static/benchmark.js"></script></head>
-<body><header><div class="wrap brand"><img src="/favicon.svg" width="35" height="35" alt=""><b>F24 SALES</b><span>Benchmark</span></div></header>
+<body><header><div class="wrap brand"><a class="wordmark" href="https://www.f24-sales.com/"><img src="/static/F24SALES_white_blue_dark_1200.png" alt="F24 SALES"></a><img src="/favicon.svg" width="35" height="35" alt=""><span>Benchmark</span></div></header>
 <main class="wrap"><h1>Benchmark runs</h1>
 <div class="layout"><section class="panel"><h2>Start a loop</h2>
 <form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
@@ -34,4 +34,14 @@
 <p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog><dialog id="stage-plan" aria-labelledby="stage-plan-title"><form id="stage-plan-form">
 <div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>
 <div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><div class="controls"><button type="button" class="secondary" id="stage-prev" aria-label="Previous starting stage">−</button><output id="selected-stage"></output><button type="button" class="secondary" id="stage-next" aria-label="Next starting stage">+</button></div><button id="save-plan">Save stages</button>
-</form></dialog></body></html>
+</form></dialog>
+<dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+<form method="dialog">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-detail"></p>
+  <div class="confirm-actions">
+    <button class="secondary" id="confirm-back" value="back" autofocus>Go back</button>
+    <button class="destructive" id="confirm-accept" value="accept"></button>
+  </div>
+</form>
+</dialog></body></html>
