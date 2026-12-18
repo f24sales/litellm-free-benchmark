@@ -179,7 +179,7 @@ def record_completion(proc, event):
 
 def public_project(project):
     return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
@@ -232,7 +232,7 @@ def configure_candidate(name, cand, stage=None, reset=False):
             for session in sessions.glob("*.jsonl"):
                 session.unlink()
         else:
-            if type(stage) is not int or (stage not in stage_files(project) and str(stage) not in candidate.get("stage_platform", {})):
+            if type(stage) is not int or stage in candidate.get("excluded_stages", []) or (stage not in stage_files(project) and str(stage) not in candidate.get("stage_platform", {})):
                 raise HTTPException(400, "Select an available stage")
             if "starting_stage" in candidate:
                 source = PROJECTS / name / "project.json"
@@ -351,6 +351,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
         threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
+                          "project": name, "stage": c.get("stage"),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
     return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "log": logpath.name}, proc

@@ -29,11 +29,17 @@ async function request(path, method = "GET", data) {
   if (!response.ok) throw Error(typeof body.detail === "string" ? body.detail : "Request failed (HTTP " + response.status + ").");
   return body;
 }
+let selectedMode = "loop";
 function plan() {
   const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
   const rounds=el("rounds").valueAsNumber, valid=Number.isInteger(rounds)&&rounds>=1&&rounds<=100;
-  const total=n*rounds;
+  const total=selectedMode === "once" ? 1 : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
+  if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
+  for (const button of document.querySelectorAll("[data-run-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.runMode === selectedMode));
+    button.disabled = !synced || submitting || (state.status === "running" && (!state.mode || !!state.cancelling));
+  }
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
 const expanded = new Set();
@@ -114,11 +120,17 @@ function markStageRuns(status) {
   for (const field of el("stage-plan-rows").children) {
     const actual = executing && status.stage === "stage" + field.dataset.stage + ".txt";
     const next = field.dataset.stage === planDialog.dataset.next;
+    const activeStage = executing ? Number(/^stage(\d+)\.txt$/.exec(status.stage)?.[1]) : 0;
+    field.querySelector(".remove-stage").disabled = Number(field.dataset.stage) <= Math.max(1, activeStage || 0);
     field.classList.toggle("actual-run", actual);
     field.classList.toggle("next-run", next);
     field.querySelector(".actual-label").hidden = !actual;
     field.querySelector(".next-label").hidden = !next;
   }
+}
+function candidateStages(project, candidate) {
+  const available = [...project.stages, candidate.stage, ...Object.keys(candidate.stage_platform || {}).map(Number)];
+  return [...new Set(available)].filter(n => !candidate.excluded_stages?.includes(n)).sort((a,b) => a-b);
 }
 async function openStagePlan(project, candidate) {
   const rows = el("stage-plan-rows"), save = el("save-plan"), error = el("stage-plan-error");
@@ -136,8 +148,8 @@ async function openStagePlan(project, candidate) {
     const profile = profiles.find(p => p.name === candidate.name);
     if (!profile) throw Error("Pi profile unavailable");
     const controls = [];
-    const stages = [...new Set([...project.stages, candidate.stage,
-      ...Object.keys(candidate.stage_platform || {}).map(Number)])].sort((a,b) => a-b);
+    const stages = candidateStages(project, candidate);
+    const original = new Set(stages);
     function addStage(stage, previous) {
       const field = document.createElement("fieldset"), legend = document.createElement("legend");
       field.dataset.stage = String(stage);
@@ -145,6 +157,19 @@ async function openStagePlan(project, candidate) {
       actual.className = "actual-label"; actual.textContent = "Actual run:"; actual.hidden = true;
       next.className = "next-label"; next.textContent = "Next run:"; next.hidden = true;
       legend.append(actual, next, "Stage " + stage);
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "remove-stage"; remove.textContent = "×";
+      remove.setAttribute("aria-label", "Remove Stage " + stage);
+      remove.onclick = () => {
+        if (!window.confirm("Remove Stage " + stage + " from the plan for " + candidate.name + "?")) return;
+        const pos = stages.indexOf(stage);
+        stages.splice(pos, 1);
+        controls.splice(pos, 1);
+        field.remove();
+        if (pos <= index) index = Math.max(0, index - 1);
+        stepper();
+      };
+      legend.append(remove);
       field.append(legend);
       function select(label, options, value) {
         const wrapper = document.createElement("label"), input = document.createElement("select");
@@ -196,8 +221,9 @@ async function openStagePlan(project, candidate) {
       refreshThinking(thinking.value);
       access.onchange = () => { refreshModels(model.value); refreshThinking(thinking.value); };
       platform.onchange = () => { refreshAccess(access.value); access.onchange(); };
-      rows.append(field);
-      controls.push({stage, platform, access, model, thinking});
+      const pos = stages.indexOf(stage);
+      rows.insertBefore(field, rows.children[pos] || null);
+      controls.splice(pos, 0, {stage, platform, access, model, thinking});
     }
     for (const stage of stages) addStage(stage);
     let index = stages.indexOf(candidate.stage);
@@ -211,9 +237,9 @@ async function openStagePlan(project, candidate) {
     }
     prev.onclick = () => { index--; stepper(); };
     next.onclick = () => {
-      if (index === stages.length - 1) {
+      if (stages[index+1] !== stages[index]+1) {
         const stage = stages[index] + 1;
-        stages.push(stage);
+        stages.splice(index+1, 0, stage);
         addStage(stage, controls[index]);
       }
       index++;
@@ -221,13 +247,14 @@ async function openStagePlan(project, candidate) {
     };
     stepper();
     save.disabled = false;
-    if (state.status === "running") error.textContent = "Changes apply to the next loop.";
+    if (state.status === "running") error.textContent = "Changes apply when this candidate next starts.";
     el("stage-plan-form").onsubmit = async event => {
       event.preventDefault();
       save.disabled = true;
       const settings = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
       try {
-        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages:settings, starting_stage:stages[index]});
+        const removed = [...original].filter(n => !stages.includes(n));
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages:settings, starting_stage:stages[index], ...(removed.length ? {removed_stages:removed} : {})});
         await loadProjects();
         planDialog.close();
       } catch (e) { error.textContent = e.message; save.disabled = false; }
@@ -238,7 +265,7 @@ function stageSelect(project,candidate) {
   const select = document.createElement("select");
   select.className = "stage-select";
   select.setAttribute("aria-label", candidate.name + " stage");
-  for (const stage of [...new Set([...(project.stages || []), candidate.stage, ...Object.keys(candidate.stage_platform || {}).map(Number)])].sort((a,b)=>a-b))
+  for (const stage of candidateStages(project, candidate))
     select.add(new Option("Stage "+stage+(project.stages?.includes(stage) ? "" : " · prompt pending"),stage));
   select.value = String(candidate.stage);
   select.disabled = !synced;
@@ -331,13 +358,21 @@ async function loadProjects() {
   plan();
 }
 
-for (const scope of ["candidate", "loop"]) {
-  el("cancel-" + scope).onclick = async () => {
+for (const button of document.querySelectorAll("[data-run-mode]")) {
+  button.onclick = async () => {
+    const mode = button.dataset.runMode;
+    if (state.status !== "running") { selectedMode = mode; plan(); return; }
     try {
-      render(await request("/api/loop/cancel", "POST", {scope, loop_id: state.id, log_url: state.log_url || null}));
-    } catch (error) { el("network").textContent = error.message; }
+      render(await request("/api/loop/mode", "PUT", {loop_id:state.id, mode, runs:el("rounds").valueAsNumber}));
+    } catch (error) { el("selection-error").textContent = error.message; }
   };
 }
+  el("cancel-loop").onclick = async () => {
+    if (!window.confirm("Cancel the current run and stop this loop?")) return;
+    try {
+      render(await request("/api/loop/cancel", "POST", {scope:"loop", loop_id: state.id, log_url: state.log_url || null}));
+    } catch (error) { el("network").textContent = error.message; }
+  };
 
 function elapsed(){
   if(!state.started)return "";
@@ -362,7 +397,7 @@ function renderActions(s) {
   if (panel.hidden) return;
   eventUrl = s.log_url || "";
   el("current-run-title").textContent =
-    ["Round " + s.round + "/" + s.rounds, s.project, s.candidate, s.model].filter(Boolean).join(" · ");
+    ["Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
   const phase = actions.indexOf(s.phase === "Running Vibe" ? "Running Pi" : s.phase);
   const completed = s.status === "succeeded";
   const stopped = ["failed", "interrupted"].includes(s.status);
@@ -443,20 +478,24 @@ function render(s) {
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);
   renderActions(s);
+  if (s.status === "running" && s.mode) {
+    if (s.id !== state.id || state.status !== "running") el("rounds").value = s.rounds;
+    selectedMode = s.mode;
+  }
   state=s; const running=s.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
+  if (running && !s.mode && synced) el("network").textContent = "Run mode controls become available after the current loop finishes.";
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-controls").hidden = !running || upgrading;
-  el("cancel-candidate").disabled = !!s.cancelling || !["Running Pi","Running Vibe"].includes(s.phase);
   el("cancel-loop").disabled = s.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
   el("phase").className=s.status==="succeeded"?"success":(["failed","interrupted"].includes(s.status)?"error":"");
-  el("step").textContent=s.candidate?["Round "+s.round+"/"+s.rounds,s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
+  el("step").textContent=s.candidate?["Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
   const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
-  el("count").textContent=s.total?s.completed+" / "+s.total+" candidate runs complete":"";
+  el("count").textContent=s.mode === "infinite" ? s.completed+" candidate runs complete" : s.total?s.completed+" / "+s.total+" candidate runs complete":"";
   el("elapsed").textContent=elapsed();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
   const results=el("results");results.replaceChildren();
@@ -484,7 +523,7 @@ el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
   submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
   try {const candidates=selection(), names=Object.keys(candidates);
-    render(await request("/api/loop","POST",{projects:names,candidates,runs:el("rounds").valueAsNumber,scheme:el("scheme").checked,commit:true}));
+    render(await request("/api/loop","POST",{projects:names,candidates,mode:selectedMode,runs:el("rounds").valueAsNumber,scheme:el("scheme").checked,commit:true}));
     if(matchMedia("(max-width:720px)").matches)document.querySelector(".status").scrollIntoView({block:"start"});}
   catch(err){el("selection-error").textContent=err.message; synced=false;}
   finally{submitting=false;revision++;render(state);}

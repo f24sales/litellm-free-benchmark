@@ -80,7 +80,29 @@ def cancel(loop_id, scope, log_url=None):
         return state
 
 
-def start(runs, projects, commit=True, candidates=None, scheme=False):
+def change_mode(loop_id, mode, runs):
+    with _guard:
+        state = _read()
+        if not _active or state.get("id") != loop_id or state["status"] != "running" or _cancel_loop:
+            raise HTTPException(409, "Loop is no longer available")
+        set_mode(state, mode, runs)
+        _save(state)
+        return state
+
+
+def set_mode(state, mode, runs):
+    if mode not in ("once", "loop", "infinite") or type(runs) is not int or not 1 <= runs <= 100:
+        raise HTTPException(400, "Select a run mode and 1 to 100 rounds")
+    state.update(mode=mode, rounds=runs)
+    if mode == "once":
+        state["total"] = max(1, state.get("position", 0))
+    elif mode == "infinite":
+        state["total"] = None
+    else:
+        state["total"] = runs * state["queue_size"]
+
+
+def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop"):
     global _active, _cancel_loop, _cancel_candidate
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
@@ -109,11 +131,13 @@ def start(runs, projects, commit=True, candidates=None, scheme=False):
                         if prompt is None or not prompt.read_text().strip():
                             raise HTTPException(409, f"{name}/{candidate['name']} needs stage{level}.txt in the private project before starting")
                     runner.safe_id(candidate["name"])
-                    queue.append((project, candidate))
+                    queue.append((name, candidate["name"]))
         if not queue:
             raise HTTPException(400, "Select at least one candidate")
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
+        state["queue_size"] = len(queue)
+        set_mode(state, mode, runs)
         _save(state)
         _cancel_loop = _cancel_candidate = False
         _active = True
@@ -131,46 +155,57 @@ def _execute(state, candidates):
         with _guard:
             if _cancel_loop and fields.get("status") not in ("cancelled", "failed"):
                 raise LoopCancelled()
+            state.update(_read())
             state.update(fields)
             _save(state)
     try:
-        for iteration in range(1, state["rounds"] + 1):
-            for project, candidate in candidates:
-                name, cand = project["name"], candidate["name"]
-                update(round=iteration, project=name, candidate=cand, model=candidate["model"],
+        position = 0
+        while True:
+            with _guard:
+                state.update(_read())
+                if state["total"] is not None and position >= state["total"]:
+                    update(status="finished_with_skips" if state.get("skipped") else "succeeded",
+                           phase="Finished", finished=now())
+                    break
+                iteration, slot = divmod(position, len(candidates))
+                iteration += 1
+                position += 1
+                name, cand = candidates[slot]
+                update(round=iteration, position=position, project=name, candidate=cand, model=None,
                        phase="Preparing", step_started=now(), stage=None, output=None, log_url=None)
+                if _cancel_loop:
+                    raise LoopCancelled()
+                project = runner.load_project(name)
+                candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
+                if candidate is None:
+                    raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
                 repo = results.private_repo(project)
                 workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
                 before = results.inventory(workspace)
-                with _guard:
-                    if _cancel_loop:
-                        raise LoopCancelled()
-                    started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
-                    platform = started.get("platform", "pi")
-                    update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
-                code = proc.wait()
-                with _guard:
-                    if _cancel_loop:
-                        raise LoopCancelled()
-                    if _cancel_candidate:
-                        _cancel_candidate = False
-                        update(phase="Candidate cancelled", skipped=state.get("skipped", 0) + 1,
-                               last_cancelled={"candidate": cand, "round": iteration})
-                        continue
-                    update(phase="Collecting output" if not code else f"{platform.title()} failed")
-                if code:
-                    detail = runner.model_error(runner.DATA / "logs" / started["log"])
-                    raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
-                run_id = f"{state['id']}-{iteration:03d}"
-                meta = dict(project=name, candidate=cand, model=started.get("model", candidate["model"]), stage=started["stage"],
-                            started=started["started"], finished=now(), round=iteration)
-                directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
-                update(phase="Publishing to GitHub", output=str(directory))
-                sha = results.publish_snapshot(repo, directory)
-                entry = dict(candidate=cand, round=iteration, files=count, commit=sha, path=str(directory))
-                update(completed=state["completed"]+1, recent=(state["recent"]+[entry])[-10:])
-        update(status="finished_with_skips" if state.get("skipped") else "succeeded",
-               phase="Finished", finished=now())
+                started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
+                platform = started.get("platform", "pi")
+                update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
+            code = proc.wait()
+            with _guard:
+                if _cancel_loop:
+                    raise LoopCancelled()
+                if _cancel_candidate:
+                    _cancel_candidate = False
+                    update(phase="Candidate cancelled", skipped=state.get("skipped", 0) + 1,
+                           last_cancelled={"candidate": cand, "round": iteration})
+                    continue
+                update(phase="Collecting output" if not code else f"{platform.title()} failed")
+            if code:
+                detail = runner.model_error(runner.DATA / "logs" / started["log"])
+                raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
+            run_id = f"{state['id']}-{iteration:03d}"
+            meta = dict(project=name, candidate=cand, model=started.get("model", candidate["model"]), stage=started["stage"],
+                        started=started["started"], finished=now(), round=iteration)
+            directory, count = results.snapshot(workspace, before, repo, name, cand, run_id, meta)
+            update(phase="Publishing to GitHub", output=str(directory))
+            sha = results.publish_snapshot(repo, directory)
+            entry = dict(candidate=cand, round=iteration, files=count, commit=sha, path=str(directory))
+            update(completed=state["completed"]+1, recent=(state["recent"]+[entry])[-10:])
     except LoopCancelled:
         update(status="cancelled", phase="Cancelled", finished=now())
     except Exception as exc:

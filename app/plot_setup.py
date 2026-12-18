@@ -26,6 +26,7 @@ class StagePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stages: dict[int, StageChoice]
     starting_stage: int | None = None
+    removed_stages: tuple[int, ...] = ()
 
 
 class NewPlot(BaseModel):

@@ -8,9 +8,10 @@
 <form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
 <div class="controls"><label>Rounds <input id="rounds" type="number" value="1" min="1" max="100" required></label>
 <label class="scheme-option"><input id="scheme" type="checkbox" aria-describedby="scheme-tip"> Scheme<span id="scheme-tip" role="tooltip">{{scheme_prompt}}</span></label>
-<button id="start" disabled>Start loop</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
+<div class="run-modes" role="group" aria-label="Run mode"><button type="button" data-run-mode="loop">Loop</button><button type="button" data-run-mode="once">One run</button><button type="button" data-run-mode="infinite" aria-label="Infinite loop" title="Repeat until stopped">∞</button></div>
+<button id="start" disabled>Start</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
 <section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><span id="wheel" class="wheel" hidden></span><strong id="phase">Connecting…</strong></div>
-<div class="controls" id="cancel-controls" hidden><button type="button" id="cancel-candidate">Cancel candidate</button><button type="button" id="cancel-loop">Cancel loop</button></div><p id="step"></p><section id="live-activity" hidden><h3>Live activity</h3>
+<div class="controls" id="cancel-controls" hidden><button type="button" id="cancel-loop">Cancel</button></div><p id="step"></p><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><ol id="live-list"></ol></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
 <p id="detail" role="status"></p><p id="network" role="alert"></p><details id="current-run" hidden><summary id="current-run-title">Current run</summary>
 <details><summary>Prepare run · <span id="prepare-status"></span></summary><p id="prepare-detail"></p></details>

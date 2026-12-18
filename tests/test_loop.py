@@ -20,7 +20,7 @@ class LoopTests(unittest.TestCase):
             state = loops.start(3, ["plots"], candidates={"plots": ["plot_02"]})
             self.assertEqual(state["total"], 3)
             queue = thread.call_args.kwargs["args"][1]
-            self.assertEqual([candidate["name"] for _, candidate in queue], ["plot_02"])
+            self.assertEqual(queue, [("plots", "plot_02")])
 
     def test_cancel_candidate(self):
         self.exercise(143, 'candidate')

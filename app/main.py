@@ -86,7 +86,7 @@ def projects():
 
 @app.put("/api/projects/{name}/candidates/{cand}/stage-plan", dependencies=[Depends(auth)])
 def set_stage_plan(name: str, cand: str, body: StagePlan):
-    return call("setStagePlan", name=name, cand=cand, **body.model_dump())
+    return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
 
 
 @app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
@@ -119,7 +119,19 @@ def publish(name: str, cand: str):
     return call("publish", name=name, cand=cand)
 
 
+class ModeIn(BaseModel):
+    loop_id: str
+    mode: Literal["loop", "once", "infinite"]
+    runs: int
+
+
+@app.put("/api/loop/mode", dependencies=[Depends(auth)])
+def change_loop_mode(body: ModeIn):
+    return call("changeMode", **body.model_dump())
+
+
 class LoopIn(BaseModel):
+    mode: Literal["loop", "once", "infinite"] = "loop"
     scheme: bool = False
     runs: int = 1
     commit: bool = True
@@ -146,7 +158,7 @@ def loop(body: LoopIn):
     podman run then commit+push on exit 0 (checkbox, default on)."""
     if body.runs < 1 or body.runs > 100:
         raise HTTPException(400, "runs must be 1..100")
-    return call("loop", **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
+    return call("loop", **({"mode": body.mode} if body.mode != "loop" else {}), **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
 
 
 @app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])

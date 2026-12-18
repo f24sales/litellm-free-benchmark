@@ -37,3 +37,7 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #stage-plan-rows .next-run{outline:1px dashed #1975d1;outline-offset:1px}
 #stage-plan-rows .actual-run{outline:2px solid #1975d1;outline-offset:1px}
 #stage-plan-rows legend span:not([hidden]){display:inline-block;margin-right:.45rem;font-weight:700}
+
+.run-modes { display: inline-flex; gap: .3rem; }
+.run-modes [aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 1px; }
+.remove-stage { margin-inline-start: .6rem; padding: .1rem .5rem; }

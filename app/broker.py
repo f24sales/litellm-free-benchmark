@@ -40,7 +40,7 @@ def create_plot(name, candidate):
         return runner.public_project(runner.load_project(name))
 
 
-def set_stage_plan(name, cand, stages, starting_stage=None):
+def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
     with loops._guard, runner._lock:
         project = runner.load_project(name)
         profiles = plot_setup.profiles(runner.ROOT, project)
@@ -48,11 +48,22 @@ def set_stage_plan(name, cand, stages, starting_stage=None):
             raise HTTPException(404, "Unknown candidate profile")
         env, _ = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
         provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
-        default = next(c["model"] for c in project["candidates"] if c["name"] == cand)
+        current = next(c for c in project["candidates"] if c["name"] == cand)
+        default = current["model"]
         plan = plot_setup.StagePlan(stages=stages).stages
         if any(row.platform == "vibe" for row in plan.values()) and not profiles[cand].get("vibe_image"):
             raise HTTPException(400, "No Vibe image installed for this candidate")
-        if not runner.stage_files(project).keys() <= plan.keys() or any(stage < 0 for stage in plan):
+        removed = set(removed_stages)
+        excluded = set(current.get("excluded_stages", []))
+        available = set(runner.stage_files(project))
+        existing = (available | set(map(int, current.get("stage_platform", {})))) - excluded
+        active = runner._running.get(cand)
+        floor = 1
+        if active and active.get("project") == name and active["proc"].poll() is None:
+            floor = max(floor, active.get("stage") or 0)
+        if any(stage <= floor for stage in removed):
+            raise HTTPException(409, f"Stages through {floor} are protected")
+        if removed & plan.keys() or existing - removed - plan.keys() or any(stage < 0 for stage in plan):
             raise HTTPException(409, "Reload the available stages")
         for row in plan.values():
             validate_access(profiles[cand], provider, row.platform, row.access, row.model or default, row.thinking)
@@ -61,9 +72,10 @@ def set_stage_plan(name, cand, stages, starting_stage=None):
         candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)
         if candidate is None:
             raise HTTPException(404, "Unknown project candidate")
+        candidate["excluded_stages"] = sorted(((excluded | removed) - plan.keys()) & available)
+        if (current.get("stage") if starting_stage is None else starting_stage) not in plan:
+            raise HTTPException(400, "Select an available starting stage")
         if starting_stage is not None:
-            if starting_stage not in plan:
-                raise HTTPException(400, "Select an available starting stage")
             candidate["starting_stage"] = starting_stage
         for field in ("model", "thinking", "platform", "access"):
             candidate["stage_" + field] = {str(n): getattr(row, field) for n, row in plan.items()
@@ -74,7 +86,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None):
 
 ACTIONS = {
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
-    "cancel": loops.cancel, "settings": loops.settings,
+    "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
     "runtime": runtime, "candidate": candidate, "run": runner.run_candidate,
