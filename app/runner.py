@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .candidate_runner import child, ensure_runner, initialize_session, prepare, safe_id
+from .candidate_runner import child, ensure_runner, initialize_session, prepare, safe_id, stage_files
 from .candidate_job import pi_command
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,7 +84,10 @@ def save_project(proj: dict):
     PROJECTS.mkdir(parents=True, exist_ok=True)
     folder = PROJECTS / proj["name"]
     target = folder / "project.json" if folder.is_dir() else PROJECTS / f"{proj['name']}.json"
-    target.write_text(json.dumps(proj, indent=2))
+    with tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False) as tmp:
+        json.dump(proj, tmp, indent=2)
+        tmp.write("\n")
+    os.replace(tmp.name, target)
 
 
 def guard_mount(project: dict, path: str) -> str:
@@ -170,10 +173,11 @@ def record_completion(proc, event):
 
 
 def public_project(project):
-    return {"name": project["name"], "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model")}
+    return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume") if key in candidate}
         for candidate in project.get("candidates", [])
     ]}
+
 
 
 def list_projects():
@@ -192,15 +196,76 @@ def add_candidate(name: str, cand: CandidateIn):
     safe_id(cand.plot)
     # Credentials, image, mounts and command are installed by the operator.
     # An API client may select only an already provisioned candidate profile.
-    prepare(ROOT, proj, cand.model_dump())
+    previous = next((item for item in proj["candidates"] if item["name"] == cand.name), {})
+    prepare(ROOT, proj, {**previous, **cand.model_dump()})
     source = PROJECTS / name / "project.json"
     if not source.exists():
         source = PROJECTS / f"{name}.json"
     raw = json.loads(source.read_text())
+    existing = next((item for item in raw["candidates"] if item["name"] == cand.name), {})
     raw["candidates"] = [c for c in raw["candidates"] if c["name"] != cand.name]
-    raw["candidates"].append(cand.model_dump())
+    raw["candidates"].append({**existing, **cand.model_dump()})
     save_project(raw)
     return public_project(load_project(name))
+
+
+def configure_candidate(name, cand, stage=None, reset=False):
+    project = load_project(safe_id(name))
+    candidate = next((c for c in project["candidates"] if c["name"] == safe_id(cand)), None)
+    if candidate is None:
+        raise HTTPException(404, "Unknown candidate")
+    with _lock:
+        if any(v["proc"].poll() is None for v in _running.values()):
+            raise HTTPException(409, "Wait for the current run to finish")
+        if reset:
+            volume = f"{name}_{cand}"
+            if candidate.get("session_volume") != volume:
+                raise HTTPException(409, "No managed session")
+            sessions = ROOT / "data/pi-sessions" / volume / "sessions"
+            sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (sessions / ".reset").touch()
+            for session in sessions.glob("*.jsonl"):
+                session.unlink()
+        else:
+            if type(stage) is not int or stage not in stage_files(project):
+                raise HTTPException(400, "Select an available stage")
+            # Operator state lives in the existing local project override.
+            target = ROOT / "custom" / name / "local.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = json.loads(target.read_bytes()) if target.exists() else {}
+            entries = data.setdefault("candidates", [])
+            item = next((c for c in entries if c["name"] == cand), None)
+            if item is None:
+                item = {"name": cand}
+                entries.append(item)
+            item["stage"] = stage
+            with tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False) as tmp:
+                json.dump(data, tmp, indent=2)
+                tmp.write("\n")
+            os.replace(tmp.name, target)
+    return public_project(load_project(name))
+
+
+def stop_candidate(cand, log):
+    import time
+    with _lock:
+        run = _running.get(cand)
+        if not run or Path(run["log"]).name != log:
+            raise HTTPException(409, "Candidate run has changed")
+        if run["proc"].poll() is not None:
+            return
+        if run["disposable"]:
+            unit = "benchmark-pi-" + safe_id(run["container"]) + ".service"
+            for attempt in range(50):
+                if run["proc"].poll() is not None:
+                    return
+                result = subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=90)
+                if result.returncode == 0:
+                    return
+                time.sleep(.1)
+        elif podman(["stop", "-t", "5", run["container"]]).returncode == 0:
+            return
+        raise HTTPException(502, "Could not stop the candidate container")
 
 
 def set_runtime(body: RuntimeIn):
@@ -273,7 +338,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
         event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
         threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
-                          "log": str(logpath), "container": container}
+                          "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
     return {"candidate": cand, "container": container, "stage": stage.name, "started": started, "log": logpath.name}, proc
 

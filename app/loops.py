@@ -11,7 +11,14 @@ from fastapi import HTTPException
 
 from . import runner, results
 
-_guard = threading.Lock()
+_guard = threading.RLock()
+_cancel_loop = False
+_cancel_candidate = False
+
+
+class LoopCancelled(Exception):
+    pass
+
 _active = False
 _state_file = runner.DATA / "last-loop.json"
 
@@ -42,8 +49,39 @@ def status():
         return state
 
 
+def settings(name, cand, stage=None, reset=False):
+    with _guard:
+        if _active:
+            raise HTTPException(409, "Wait for the current loop to finish")
+        return runner.configure_candidate(name, cand, stage, reset)
+
+
+def cancel(loop_id, scope, log_url=None):
+    global _cancel_loop, _cancel_candidate
+    with _guard:
+        state = _read()
+        if not _active or state["id"] != loop_id or state["status"] != "running":
+            raise HTTPException(409, "Loop is no longer active")
+        running = state["phase"] == "Running Pi"
+        if scope not in ("loop", "candidate"):
+            raise HTTPException(400, "Invalid cancellation scope")
+        if scope == "candidate" and (not running or log_url != state["log_url"]):
+            raise HTTPException(409, "Candidate run has changed")
+        if state.get("cancelling") == "loop":
+            return state
+        if running:
+            runner.stop_candidate(state["candidate"], state["log_url"].rsplit("/", 1)[1])
+        if scope == "loop":
+            _cancel_loop = True
+        else:
+            _cancel_candidate = True
+        state["cancelling"] = scope
+        _save(state)
+        return state
+
+
 def start(runs, projects, commit=True):
-    global _active
+    global _active, _cancel_loop, _cancel_candidate
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
     if commit is not True:
@@ -62,6 +100,7 @@ def start(runs, projects, commit=True):
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      completed=0, total=runs * len(candidates), rounds=runs, recent=[])
         _save(state)
+        _cancel_loop = _cancel_candidate = False
         _active = True
         try:
             threading.Thread(target=_execute, args=(copy.deepcopy(state), candidates), daemon=True).start()
@@ -72,10 +111,12 @@ def start(runs, projects, commit=True):
 
 
 def _execute(state, candidates):
-    global _active
+    global _active, _cancel_loop, _cancel_candidate
     def update(**fields):
-        state.update(fields)
         with _guard:
+            if _cancel_loop and fields.get("status") not in ("cancelled", "failed"):
+                raise LoopCancelled()
+            state.update(fields)
             _save(state)
     try:
         for iteration in range(1, state["rounds"] + 1):
@@ -86,13 +127,24 @@ def _execute(state, candidates):
                 repo = results.private_repo(project)
                 workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
                 before = results.inventory(workspace)
-                started, proc = runner.start_candidate(name, cand)
-                update(phase="Running Pi", stage=started["stage"], log_url="/api/logs/" + started["log"])
+                with _guard:
+                    if _cancel_loop:
+                        raise LoopCancelled()
+                    started, proc = runner.start_candidate(name, cand)
+                    update(phase="Running Pi", stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()
+                with _guard:
+                    if _cancel_loop:
+                        raise LoopCancelled()
+                    if _cancel_candidate:
+                        _cancel_candidate = False
+                        update(phase="Candidate cancelled", skipped=state.get("skipped", 0) + 1,
+                               last_cancelled={"candidate": cand, "round": iteration})
+                        continue
+                    update(phase="Collecting output" if not code else "Pi failed")
                 if code:
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
                     raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
-                update(phase="Collecting output")
                 run_id = f"{state['id']}-{iteration:03d}"
                 meta = dict(project=name, candidate=cand, model=candidate["model"], stage=started["stage"],
                             started=started["started"], finished=now(), round=iteration)
@@ -101,7 +153,10 @@ def _execute(state, candidates):
                 sha = results.publish_snapshot(repo, directory)
                 entry = dict(candidate=cand, round=iteration, files=count, commit=sha, path=str(directory))
                 update(completed=state["completed"]+1, recent=(state["recent"]+[entry])[-10:])
-        update(status="succeeded", phase="Finished", finished=now())
+        update(status="finished_with_skips" if state.get("skipped") else "succeeded",
+               phase="Finished", finished=now())
+    except LoopCancelled:
+        update(status="cancelled", phase="Cancelled", finished=now())
     except Exception as exc:
         logging.exception("Benchmark loop failed")
         detail = exc.detail if isinstance(exc, HTTPException) else "Runner operation failed. See the runner journal."

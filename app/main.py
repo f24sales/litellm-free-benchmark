@@ -2,11 +2,12 @@
 import json
 import os
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .rpc import call
 
@@ -33,6 +34,31 @@ class CandidateIn(BaseModel):
 class RuntimeIn(BaseModel):
     max_containers: int
 
+
+
+class StageIn(BaseModel):
+    stage: int = Field(strict=True, ge=0)
+
+
+class CancelIn(BaseModel):
+    loop_id: str
+    scope: Literal["loop", "candidate"]
+    log_url: str | None = None
+
+
+@app.post("/api/loop/cancel", dependencies=[Depends(auth)])
+def cancel(body: CancelIn):
+    return call("cancel", **body.model_dump())
+
+
+@app.put("/api/projects/{name}/candidates/{cand}/stage", dependencies=[Depends(auth)])
+def set_stage(name: str, cand: str, body: StageIn):
+    return call("settings", name=name, cand=cand, stage=body.stage)
+
+
+@app.post("/api/projects/{name}/candidates/{cand}/session/reset", dependencies=[Depends(auth)])
+def reset_session(name: str, cand: str):
+    return call("settings", name=name, cand=cand, reset=True)
 
 
 @app.get("/health", dependencies=[Depends(auth)])
@@ -140,3 +166,13 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 @app.get("/favicon.svg")
 def favicon():
     return FileResponse(ROOT / "static" / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.post("/mcp", dependencies=[Depends(auth)])
+def benchmark_mcp(message: dict, request: Request):
+    from urllib.parse import urlsplit
+    from .control_mcp import dispatch
+    origin = request.headers.get("origin")
+    if origin and urlsplit(origin).netloc != request.headers.get("host"):
+        raise HTTPException(403, "Invalid origin")
+    return dispatch(message)

@@ -41,6 +41,16 @@ def select_stage(workspace, candidate):
     return stage
 
 
+def stage_files(project):
+    if not project.get("stages_dir"):
+        return {}
+    root = Path(project["roots"]["workspace"])
+    folder = child(root, root / project["stages_dir"])
+    return {int(path.stem[5:]): path for path in folder.glob("stage*.txt")
+            if re.fullmatch(r"stage(?:0|[1-9][0-9]*)", path.stem)
+            and not path.is_symlink() and path.is_file()}
+
+
 PI_HOME = "/home/builder/.pi"
 
 
@@ -61,7 +71,7 @@ def initialize_session(root, project, candidate, podman):
     info = subprocess.check_output([podman, "volume", "inspect", volume], timeout=30)
     if json.loads(info)[0].get("Options") != options:
         raise HTTPException(409, "Candidate volume already uses a different storage location")
-    if any(sessions.glob("*.jsonl")):
+    if (sessions / ".reset").exists() or any(sessions.glob("*.jsonl")):
         return
     profiles = json.loads((root / "custom" / project["name"] / "podman.json").read_bytes())
     for mount in profiles[candidate["name"]]["options"]:
@@ -97,7 +107,14 @@ def prepare(root, project, candidate):
         raise HTTPException(409, "Candidate environment or workspace is missing")
     if env.stat().st_mode & 0o077:
         raise HTTPException(409, "Candidate credentials must be private")
-    stage = select_stage(workspace, candidate)
+    if project.get("stages_dir"):
+        stage = stage_files(project).get(candidate.get("stage"))
+        if stage is None or not stage.read_text().strip():
+            raise HTTPException(409, "Selected stage is unavailable")
+        if stage.is_relative_to(workspace):
+            raise HTTPException(409, "The private stage directory must be outside the candidate workspace")
+    else:
+        stage = select_stage(workspace, candidate)
     config = dict(line.split("=", 1) for line in env.read_text().splitlines()
                   if line.strip() and not line.lstrip().startswith("#"))
     provider = config["PI_PROVIDER_ALIAS"]
@@ -105,6 +122,14 @@ def prepare(root, project, candidate):
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
+    if project.get("stages_dir"):
+        for path in workspace.rglob("stage*.txt"):
+            match = re.fullmatch(r"stage([0-9]+)\.txt", path.name)
+            if match and int(match[1]) > candidate["stage"]:
+                target = path.relative_to(workspace)
+                if path.is_symlink() or ":" in str(target):
+                    raise HTTPException(409, "Unsafe future stage in workspace")
+                args.extend(["-v", f"/dev/null:/workspace/{target}:ro"])
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])

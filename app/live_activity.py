@@ -134,7 +134,18 @@ def session_for(state, started, activity):
                   if isinstance(v, str) and v.split(":")[1:2] == ["/home/builder/.pi/agent"]), None)
     if not mount or not Path(mount).is_absolute():
         return None
-    prompt = (Path(profile["workspace"]) / stage).read_text().strip()
+    workspace = Path(profile["workspace"]).resolve()
+    source = workspace / stage
+    if not source.is_file():
+        # Legacy passfiles live beside the prompt in the candidate's plot.
+        matches = [p for p in workspace.rglob(stage) if p.parent.name == candidate
+                   and (p.parent / "passfile.json").is_file()]
+        if len(matches) != 1:
+            return None
+        source = matches[0]
+    if source.is_symlink() or not source.resolve().is_relative_to(workspace):
+        return None
+    prompt = source.read_text().strip()
     folder = Path(mount) / "sessions/--workspace--"
     for path in sorted(folder.glob("*.jsonl"), reverse=True):
         if path.is_symlink() or path.stat().st_mtime < started.timestamp():

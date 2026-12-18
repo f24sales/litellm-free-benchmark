@@ -12,7 +12,13 @@ from app import loops
 
 
 class LoopTests(unittest.TestCase):
-    def exercise(self, exit_code):
+    def test_cancel_candidate(self):
+        self.exercise(143, 'candidate')
+
+    def test_cancel_loop(self):
+        self.exercise(143, 'loop')
+
+    def exercise(self, exit_code, cancel=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ws = root / "workspace"
@@ -49,12 +55,23 @@ class LoopTests(unittest.TestCase):
                 self.assertTrue(entered.wait(5))
                 self.assertEqual(loops.status()["phase"], "Running Pi")
                 with self.assertRaises(HTTPException): loops.start(1, ["demo"])
+                with self.assertRaises(HTTPException): loops.settings('demo', 'a', 1)
+                if cancel:
+                    with patch.object(loops.runner, 'stop_candidate') as stop:
+                        with self.assertRaises(HTTPException):
+                            loops.cancel(initial['id'], 'candidate', '/api/logs/stale.log')
+                        loops.cancel(initial['id'], cancel, '/api/logs/demo.log')
+                        stop.assert_called_once_with('a', 'demo.log')
                 release.set()
                 for _ in range(500):
                     if not loops._active: break
                     time.sleep(.01)
                 state = loops.status()
-                if exit_code:
+                if cancel:
+                    self.assertEqual(state['status'], 'cancelled' if cancel == 'loop' else 'finished_with_skips')
+                    self.assertEqual(state['completed'], 0)
+                    self.assertFalse(state['recent'])
+                elif exit_code:
                     self.assertEqual(state["status"], "failed")
                     self.assertEqual(state["completed"], 0)
                     self.assertIn(str(exit_code), state["detail"])

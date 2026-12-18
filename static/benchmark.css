@@ -17,3 +17,6 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #live-latest { font-weight: 650; overflow-wrap: anywhere; }
 #live-list { list-style: none; padding: 0; max-height: 9rem; overflow: auto; font-size: .88rem; color: var(--muted); }
 #live-list li { padding-block: .18rem; overflow-wrap: anywhere; }
+
+#cancel-controls[hidden] { display: none; }
+#stages .controls { margin-block: .6rem; }

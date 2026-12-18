@@ -27,7 +27,7 @@ function plan() {
   const rounds=el("rounds").valueAsNumber, valid=Number.isInteger(rounds)&&rounds>=1&&rounds<=100;
   const total=n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a project and enter 1 to 100 rounds.";
-  el("start").disabled=!synced || submitting || state.status==="running" || !n || !valid;
+  el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
 async function loadProjects() {
   projects=await request("/api/projects");
@@ -45,6 +45,49 @@ async function loadProjects() {
   if(!projects.length)box.textContent="No projects available.";
   plan();
 }
+function stageControls() {
+  const box = el("stages");
+  box.replaceChildren();
+  for (const project of projects) {
+    for (const candidate of project.candidates) {
+      if (!project.stages?.length) continue;
+      const row = document.createElement("div");
+      row.className = "controls";
+      const base = "/api/projects/" + encodeURIComponent(project.name) + "/candidates/" + encodeURIComponent(candidate.name);
+      const label = document.createElement("span");
+      label.textContent = candidate.name + " · Stage " + candidate.stage;
+      row.append(label);
+      for (const [symbol, direction] of [["−", -1], ["+", 1], ["Reset session", 0]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary";
+        button.textContent = symbol;
+        const next = project.stages[project.stages.indexOf(candidate.stage) + direction];
+        button.disabled = !synced || state.status === "running" || (direction ? next === undefined : !candidate.session_volume);
+        button.onclick = async () => {
+          try {
+            if (direction) await request(base + "/stage", "PUT", {stage: next});
+            else if (confirm("Reset the saved Pi session for " + candidate.name + "?")) await request(base + "/session/reset", "POST");
+            await loadProjects();
+            stageKey = "";
+            render(state);
+          } catch (error) { el("selection-error").textContent = error.message; }
+        };
+        row.append(button);
+      }
+      box.append(row);
+    }
+  }
+}
+
+for (const scope of ["candidate", "loop"]) {
+  el("cancel-" + scope).onclick = async () => {
+    try {
+      render(await request("/api/loop/cancel", "POST", {scope, loop_id: state.id, log_url: state.log_url || null}));
+    } catch (error) { el("network").textContent = error.message; }
+  };
+}
+let stageKey = "";
 function elapsed(){
   if(!state.started)return "";
   const end=state.finished?Date.parse(state.finished):Date.now();
@@ -148,8 +191,16 @@ function render(s) {
   renderLive(s);
   renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
+  const key = JSON.stringify([projects, running, synced]);
+  if (stageKey !== key) { stageKey = key; stageControls(); }
+  const upgrading = projects.some(p => !Array.isArray(p.stages));
+  if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
+  el("cancel-controls").hidden = !running || upgrading;
+  el("cancel-candidate").disabled = !!s.cancelling || s.phase !== "Running Pi";
+  el("cancel-loop").disabled = s.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
-  el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
+  el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
+  if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
   el("phase").className=s.status==="succeeded"?"success":(["failed","interrupted"].includes(s.status)?"error":"");
   el("step").textContent=s.candidate?["Round "+s.round+"/"+s.rounds,s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
   const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
@@ -168,7 +219,12 @@ function render(s) {
 let revision=0;
 async function poll(){
   const rev=revision;
-  try {const status=await request("/api/loop"); if(rev===revision&&!submitting){synced=true;el("network").textContent="";render(status);}}
+  try {
+    const status = await request("/api/loop");
+    if (state.status === "running" && status.status !== "running" ||
+        status.status !== "running" && projects.some(p => !Array.isArray(p.stages))) await loadProjects();
+    if(rev===revision&&!submitting){synced=true;el("network").textContent="";render(status);}
+  }
   catch(e){if(rev===revision){synced=false;el("network").textContent=e.message;plan();}}
   finally {setTimeout(poll, state.status==="running"?1500:4000);}
 }

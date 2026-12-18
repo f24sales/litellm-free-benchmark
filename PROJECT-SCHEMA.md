@@ -51,3 +51,23 @@ catalog mounts remain in use. On first use, the newest workspace session
 from the installed candidate profile is copied into the volume. An empty
 history starts a fresh session. Restart the benchmark runner after updating
 its code, once the current loop finishes.
+
+For operator-controlled stages, set project `stages_dir` relative to the
+host workspace root and set an initial numeric `stage` on each candidate.
+The private stage directory supplies the prompt. The API lists stage files
+in numeric order. The stage controls save per-host selections in the
+candidate entry of `custom/<project>/local.json`. Future stage copies in
+the mounted workspace are masked for that run. Lowering a stage changes
+file access; reset the Pi session if earlier conversation context must be
+cleared as well. Reset removes the candidate's saved session files and
+disables reimport from the old profile.
+
+Authenticated clients can read `GET /api/projects` and `GET /api/loop`,
+set `PUT /api/projects/{name}/candidates/{cand}/stage` with an integer
+`stage`, or reset a session with `POST /api/projects/{name}/candidates/{cand}/session/reset`.
+Send `POST /api/loop/cancel` with the current `loop_id` and a `scope` of
+`loop` or `candidate`. Candidate cancellation requires the current
+`log_url`; it skips that run and continues the queue. Loop cancellation
+stops dispatch and lets any in-progress artifact publication finish.
+The same controls are available as tools through authenticated MCP at
+`/mcp`.

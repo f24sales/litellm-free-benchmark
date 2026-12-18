@@ -21,6 +21,7 @@ def runtime(maximum):
 
 
 ACTIONS = {
+    "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
     "runtime": runtime, "candidate": candidate, "run": runner.run_candidate,

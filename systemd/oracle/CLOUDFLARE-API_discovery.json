@@ -73,6 +73,26 @@
           "method": "GET",
           "path": "/api/loop",
           "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/loop/cancel",
+          "requires_auth": true
+        },
+        {
+          "method": "PUT",
+          "path": "/api/projects/{name}/candidates/{cand}/stage",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{name}/candidates/{cand}/session/reset",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/mcp",
+          "requires_auth": true
         }
       ]
     }
