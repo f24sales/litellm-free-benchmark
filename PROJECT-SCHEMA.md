@@ -71,3 +71,8 @@ Send `POST /api/loop/cancel` with the current `loop_id` and a `scope` of
 stops dispatch and lets any in-progress artifact publication finish.
 The same controls are available as tools through authenticated MCP at
 `/mcp`.
+
+For Pi candidates, `thinking` sets the default CLI thinking level and
+`stage_thinking` overrides it for the selected numeric stage. For example,
+`"thinking": "medium", "stage_thinking": {"0": "high"}` runs stage 0 at high
+and every later stage at medium, including a resumed session.

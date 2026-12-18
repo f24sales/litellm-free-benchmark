@@ -154,6 +154,14 @@ def prepare(root, project, candidate):
     argv = shlex.split(project["exec_command"])
     if argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model]
+        overrides = candidate.get("stage_thinking", {})
+        if not isinstance(overrides, dict):
+            raise HTTPException(409, "Expected thinking levels keyed by stage")
+        effort = overrides.get(stage.stem.removeprefix("stage"), candidate.get("thinking"))
+        if effort is not None:
+            if effort not in ("off", "minimal", "low", "medium", "high", "xhigh", "max"):
+                raise HTTPException(409, "Unsupported Pi thinking level")
+            argv.extend(["--thinking", effort])
         if volume:
             argv.extend(["--session-dir", PI_HOME + "/sessions", "--continue", "--name", "default"])
         argv.extend(["--print", stage.read_text()])
