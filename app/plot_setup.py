@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from .candidate_runner import safe_id, stage_files
+from .candidate_runner import image_models, safe_id, stage_files
 
 Effort = Literal["low", "medium", "high"]
 
@@ -45,8 +45,7 @@ def catalog(root, profile, name):
     lines = (root / "pi-env" / (safe_id(name) + ".env")).read_text().splitlines()
     env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#") and "=" in line)
     provider = env["PI_PROVIDER_ALIAS"].strip('"\'')
-    rows = json.loads(Path(profile["models"]).read_bytes())["providers"][provider]["models"]
-    return env, sorted({r["id"] for r in rows}, key=str.casefold)
+    return env, image_models(profile, provider, "pi")
 
 
 def choices(root, project):
@@ -55,11 +54,14 @@ def choices(root, project):
     for candidate in project["candidates"]:
         name = candidate["name"]
         if name in installed:
-            _, models = catalog(root, installed[name], name)
+            env, models = catalog(root, installed[name], name)
             images = {"pi": project["image"]}
+            available = {"pi": models}
             if installed[name].get("vibe_image"):
+                provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
+                available["vibe"] = image_models(installed[name], provider, "vibe")
                 images["vibe"] = installed[name]["vibe_image"]
-            result.append(dict(name=name, models=models, default_model=candidate["model"], images=images))
+            result.append(dict(name=name, models=models, default_model=candidate["model"], images=images, models_by_platform=available))
     return result
 
 

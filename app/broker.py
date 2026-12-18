@@ -47,14 +47,18 @@ def set_stage_plan(name, cand, stages):
         profiles = plot_setup.profiles(runner.ROOT, project)
         if cand not in profiles:
             raise HTTPException(404, "Unknown candidate profile")
-        _, models = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
+        env, _ = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
+        provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
+        default = next(c["model"] for c in project["candidates"] if c["name"] == cand)
         plan = plot_setup.StagePlan(stages=stages).stages
         if any(row.platform == "vibe" for row in plan.values()) and not profiles[cand].get("vibe_image"):
             raise HTTPException(400, "No Vibe image installed for this candidate")
         if plan.keys() != runner.stage_files(project).keys():
             raise HTTPException(409, "Reload the available stages")
-        if any(row.model is not None and row.model not in models for row in plan.values()):
-            raise HTTPException(400, "Select a model available in this Pi profile")
+        catalogs = {platform: plot_setup.image_models(profiles[cand], provider, platform)
+                    for platform in {row.platform for row in plan.values()}}
+        if any((row.model or default) not in catalogs[row.platform] for row in plan.values()):
+            raise HTTPException(400, "Select a model available for the stage image")
         source = runner.PROJECTS / name / "project.json"
         raw = json.loads(source.read_bytes())
         candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)

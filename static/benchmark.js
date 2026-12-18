@@ -135,7 +135,25 @@ async function openStagePlan(project, candidate) {
       }
       const platform = select("Container / agent", Object.entries(profile.images).map(([agent,image]) =>
         [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), candidate.stage_platform?.[stage] || "pi");
-      const model = select("Model", [["", "Use default · " + candidate.model], ...profile.models.map(m => [m,m])], candidate.stage_model?.[stage]);
+      const model = select("Model", [], "");
+      function refreshModels(previous, initial = false) {
+        const ids = profile.models_by_platform[platform.value] || [];
+        model.replaceChildren();
+        const inherits = ids.includes(candidate.model);
+        if (inherits) model.add(new Option("Use default · " + candidate.model, ""));
+        for (const id of ids) model.add(new Option(id, id));
+        if (previous && ids.includes(previous)) model.value = previous;
+        if (!ids.length || (initial && previous && !ids.includes(previous))) {
+          const unavailable = new Option(previous ? previous + " (unavailable)" : "No models available", "");
+          unavailable.disabled = true;
+          model.add(unavailable);
+          unavailable.selected = true;
+        }
+        model.setCustomValidity(!ids.length || model.selectedOptions[0]?.disabled ? "Select an available model." : "");
+      }
+      refreshModels(candidate.stage_model?.[stage], true);
+      platform.onchange = () => refreshModels(model.value);
+      model.onchange = () => model.setCustomValidity("");
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
         ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], candidate.stage_thinking?.[stage]);
       rows.append(field);

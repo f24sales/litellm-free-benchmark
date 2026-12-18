@@ -2,6 +2,7 @@
 import hashlib
 import os
 import shutil
+import tomllib
 import tempfile
 from uuid import UUID, uuid5, NAMESPACE_URL
 import json
@@ -98,6 +99,17 @@ def area_path(root, project, candidate):
     return root / "data" / "areas" / safe_id(project["name"]) / safe_id(candidate.get("plot") or candidate["name"])
 
 
+def image_models(profile, provider, platform):
+    if platform == "vibe":
+        config = profile.get("vibe_config")
+        if not config or not Path(config).is_file():
+            return []
+        rows = tomllib.loads(Path(config).read_text()).get("models", [])
+        return sorted({row["name"] for row in rows if row.get("provider") == provider}, key=str.casefold)
+    rows = json.loads(Path(profile["models"]).read_bytes())["providers"][provider]["models"]
+    return sorted({row["id"] for row in rows}, key=str.casefold)
+
+
 def prepare(root, project, candidate):
     name = safe_id(candidate["name"])
     runners = root / "custom" / safe_id(project["name"]) / "podman.json"
@@ -150,9 +162,8 @@ def prepare(root, project, candidate):
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])
-    models = json.loads(catalog.read_bytes())["providers"][provider]["models"]
-    if model not in {row["id"] for row in models}:
-        raise HTTPException(409, "Candidate model is missing from its Pi catalog")
+    if model not in image_models(profile, provider, platform):
+        raise HTTPException(409, "Candidate model is unavailable for the selected image")
     if volume := candidate.get("session_volume"):
         if safe_id(volume) != f"{project['name']}_{name}":
             raise HTTPException(409, "Unexpected candidate session volume")
