@@ -12,6 +12,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from .prompt_options import SCHEME_PROMPT
+
 
 def safe_id(value):
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", value):
@@ -151,7 +153,7 @@ def validate_access(profile, provider, platform, access, model, effort):
     return option
 
 
-def prepare(root, project, candidate):
+def prepare(root, project, candidate, *, scheme=False):
     name = safe_id(candidate["name"])
     runners = root / "custom" / safe_id(project["name"]) / "podman.json"
     profiles = json.loads(runners.read_bytes()) if runners.is_file() else {}
@@ -251,10 +253,13 @@ def prepare(root, project, candidate):
     stat = catalog.stat()
     digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino]).encode()
                             + env.read_bytes()).hexdigest()
+    prompt = stage.read_text()
+    if scheme:
+        prompt = prompt.rstrip() + "\n\n" + SCHEME_PROMPT
     argv = shlex.split(project["exec_command"])
     if platform == "vibe":
         effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
-        argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", session, provider, effort or "", stage.read_text()]
+        argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", session, provider, effort or "", prompt]
     elif argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model]
         overrides = candidate.get("stage_thinking", {})
@@ -267,9 +272,9 @@ def prepare(root, project, candidate):
             argv.extend(["--thinking", effort])
         if volume:
             argv.extend(["--session-dir", PI_HOME + "/sessions", "--continue", "--name", "default"])
-        argv.extend(["--print", stage.read_text()])
+        argv.extend(["--print", prompt])
     else:
-        argv = [arg.replace("%stage_txt%", stage.read_text()) for arg in argv]
+        argv = [arg.replace("%stage_txt%", prompt) for arg in argv]
     return container, owner, digest, args, argv, stage
 
 

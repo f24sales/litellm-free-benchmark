@@ -313,7 +313,7 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
     return response
 
 
-def start_candidate(name: str, cand: str, dry_run: bool = False):
+def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False):
     safe_id(cand)
     proj = load_project(name)
     c = next((x for x in proj["candidates"] if x["name"] == cand), None)
@@ -324,7 +324,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False):
         _running.clear(); _running.update(alive)
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, one render at a time")
-        plan = prepare(ROOT, proj, c)
+        plan = prepare(ROOT, proj, c, scheme=scheme)
         container, _, _, _, argv, stage = plan
         model = c.get("stage_model", {}).get(stage.stem.removeprefix("stage"), c["model"])
         platform = c.get("stage_platform", {}).get(stage.stem.removeprefix("stage"), "pi")

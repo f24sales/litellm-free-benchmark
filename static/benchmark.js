@@ -449,7 +449,7 @@ el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
   submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
   try {const candidates=selection(), names=Object.keys(candidates);
-    render(await request("/api/loop","POST",{projects:names,candidates,runs:el("rounds").valueAsNumber,commit:true}));
+    render(await request("/api/loop","POST",{projects:names,candidates,runs:el("rounds").valueAsNumber,scheme:el("scheme").checked,commit:true}));
     if(matchMedia("(max-width:720px)").matches)document.querySelector(".status").scrollIntoView({block:"start"});}
   catch(err){el("selection-error").textContent=err.message; synced=false;}
   finally{submitting=false;revision++;render(state);}

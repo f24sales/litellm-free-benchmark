@@ -80,7 +80,7 @@ def cancel(loop_id, scope, log_url=None):
         return state
 
 
-def start(runs, projects, commit=True, candidates=None):
+def start(runs, projects, commit=True, candidates=None, scheme=False):
     global _active, _cancel_loop, _cancel_candidate
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
@@ -108,7 +108,7 @@ def start(runs, projects, commit=True, candidates=None):
         if _active:
             raise HTTPException(409, "Another loop is already running")
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
-                     completed=0, total=runs * len(queue), rounds=runs, recent=[])
+                     scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
         _save(state)
         _cancel_loop = _cancel_candidate = False
         _active = True
@@ -140,7 +140,7 @@ def _execute(state, candidates):
                 with _guard:
                     if _cancel_loop:
                         raise LoopCancelled()
-                    started, proc = runner.start_candidate(name, cand)
+                    started, proc = runner.start_candidate(name, cand, scheme=state.get("scheme", False))
                     platform = started.get("platform", "pi")
                     update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform, model=started.get("model", candidate["model"]), stage=started["stage"], log_url="/api/logs/" + started["log"])
                 code = proc.wait()

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from .prompt_options import SCHEME_PROMPT
 from .rpc import call
 from .plot_setup import NewPlot, StagePlan
 
@@ -119,6 +120,7 @@ def publish(name: str, cand: str):
 
 
 class LoopIn(BaseModel):
+    scheme: bool = False
     runs: int = 1
     commit: bool = True
     projects: list[str] = []
@@ -144,7 +146,7 @@ def loop(body: LoopIn):
     podman run then commit+push on exit 0 (checkbox, default on)."""
     if body.runs < 1 or body.runs > 100:
         raise HTTPException(400, "runs must be 1..100")
-    return call("loop", runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
+    return call("loop", **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
 
 
 @app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])
@@ -176,7 +178,7 @@ def index(request: Request):
         return HTMLResponse((ROOT / "static" / "login.html").read_text(),
                             status_code=401)
     assets = ROOT / "static"
-    html = (assets / "index.html").read_text()
+    html = (assets / "index.html").read_text().replace("{{scheme_prompt}}", SCHEME_PROMPT)
     for filename in ("benchmark.js", "benchmark.css"):
         version = sha256((assets / filename).read_bytes()).hexdigest()[:16]
         html = html.replace(f'"/static/{filename}"', f'"/static/{filename}?v={version}"')
