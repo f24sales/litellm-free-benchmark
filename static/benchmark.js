@@ -29,17 +29,23 @@ async function request(path, method = "GET", data) {
   if (!response.ok) throw Error(typeof body.detail === "string" ? body.detail : "Request failed (HTTP " + response.status + ").");
   return body;
 }
-let selectedMode = "loop";
+let selectedMode = "loop", savingMode = false;
 function plan() {
   const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
-  const rounds=el("rounds").valueAsNumber, valid=Number.isInteger(rounds)&&rounds>=1&&rounds<=100;
+  const rounds=el("rounds").valueAsNumber, valid=selectedMode !== "loop" || (Number.isInteger(rounds)&&rounds>=1&&rounds<=100);
   const total=selectedMode === "once" ? 1 : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   if (state.status === "running") el("plan").textContent = "Choose how to continue after the current run." ;
-  for (const button of document.querySelectorAll("[data-run-mode]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.runMode === selectedMode));
-    button.disabled = !synced || submitting || (state.status === "running" && (!state.mode || !!state.cancelling));
+  const running = state.status === "running";
+  el("turns-control").hidden = selectedMode !== "loop";
+  el("rounds").disabled = selectedMode !== "loop" || savingMode;
+  el("wheel").hidden = !running && !submitting;
+  el("start-label").textContent = submitting ? "Starting…" : running ? "Running…" : "Start";
+  el("cancel-loop").hidden = !running;
+  for (const radio of document.querySelectorAll(".run-modes input")) {
+    radio.checked = radio.value === selectedMode;
+    radio.disabled = !synced || submitting || savingMode || (running && (!state.mode || !!state.cancelling));
   }
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
@@ -359,15 +365,35 @@ async function loadProjects() {
   plan();
 }
 
-for (const button of document.querySelectorAll("[data-run-mode]")) {
-  button.onclick = async () => {
-    const mode = button.dataset.runMode;
-    if (state.status !== "running") { selectedMode = mode; plan(); return; }
-    try {
-      render(await request("/api/loop/mode", "PUT", {loop_id:state.id, mode, runs:mode === "loop" ? el("rounds").valueAsNumber : 1, remaining:true}));
-    } catch (error) { el("selection-error").textContent = error.message; }
-  };
+async function selectMode(mode) {
+  if (savingMode) return;
+  if (mode === "loop" && !el("rounds").disabled && !el("rounds").reportValidity()) return;
+  selectedMode = mode;
+  if (state.status !== "running") { plan(); return; }
+  const id = state.id;
+  savingMode = true;
+  revision++;
+  plan();
+  el("selection-error").textContent = "";
+  try {
+    const updated = await request("/api/loop/mode", "PUT", {loop_id:id, mode,
+      runs:mode === "loop" ? el("rounds").valueAsNumber : 1, remaining:true});
+    if (state.id === id) {
+      // The write response carries scheduling state only. The poll owns live activity.
+      state = {...state, mode:updated.mode, total:updated.total, rounds:updated.rounds};
+      render(state);
+    }
+  } catch (error) {
+    selectedMode = state.mode;
+    el("selection-error").textContent = error.message;
+  } finally { savingMode = false; revision++; plan(); }
 }
+for (const radio of document.querySelectorAll(".run-modes input")) {
+  radio.onchange = () => selectMode(radio.value);
+}
+el("rounds").onchange = () => {
+  if (state.status === "running" && selectedMode === "loop") selectMode("loop");
+};
   el("cancel-loop").onclick = async () => {
     if (!window.confirm("Cancel the current run and stop this loop?")) return;
     try {
@@ -489,7 +515,6 @@ function render(s) {
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
-  el("cancel-controls").hidden = !running || upgrading;
   el("cancel-loop").disabled = s.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
@@ -520,7 +545,7 @@ async function poll(){
     const status = await request("/api/loop");
     if (state.status === "running" && status.status !== "running" ||
         status.status !== "running" && projects.some(p => !Array.isArray(p.stages))) await loadProjects();
-    if(rev===revision&&!submitting){synced=true;el("network").textContent="";render(status);}
+    if(rev===revision&&!submitting&&!savingMode){synced=true;el("network").textContent="";render(status);}
   }
   catch(e){if(rev===revision){synced=false;el("network").textContent=e.message;plan();}}
   finally {setTimeout(poll, state.status==="running"?1500:4000);}
@@ -529,8 +554,8 @@ el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
   submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
   try {const candidates=selection(), names=Object.keys(candidates);
-    render(await request("/api/loop","POST",{projects:names,candidates,mode:selectedMode,runs:el("rounds").valueAsNumber,scheme:el("scheme").checked,commit:true}));
-    if(matchMedia("(max-width:720px)").matches)document.querySelector(".status").scrollIntoView({block:"start"});}
+    render(await request("/api/loop","POST",{projects:names,candidates,mode:selectedMode,runs:selectedMode === "loop" ? el("rounds").valueAsNumber : 1,scheme:el("scheme").checked,commit:true}));
+}
   catch(err){el("selection-error").textContent=err.message; synced=false;}
   finally{submitting=false;revision++;render(state);}
 });
