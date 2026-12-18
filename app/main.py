@@ -165,11 +165,16 @@ class LoopIn(BaseModel):
 @app.get("/api/loop", dependencies=[Depends(auth)])
 def loop_status():
     state = call("loopStatus")
-    if state.get("status") == "running":
+    if state.get("id"):
         try:
             snapshot = json.loads(Path("/run/benchmark-live/activity.json").read_bytes())
             if snapshot.get("loop") == state["id"]:
                 logs = snapshot.get("logs", {})
+                for result in state.get("recent", []):
+                    parts = Path(result["path"]).parts
+                    if len(parts) >= 2:
+                        key = f"{parts[1]}/{result['candidate']}/{result['round']}"
+                        result["events"] = snapshot.get("history", {}).get(key, [])
                 for job in [state, *state.get("active_runs", [])]:
                     url = job.get("log_url")
                     waiting = snapshot.get("waiting", {}).get(url)

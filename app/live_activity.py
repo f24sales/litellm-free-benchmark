@@ -247,10 +247,15 @@ def vibe_journal(state, started):
 def main():
     readers = {}
     published = None
+    history = {}
+    loop_id = None
     while True:
         try:
             journal = STATE.with_name("rollover-loop.json")
             state = json.loads((journal if journal.exists() else STATE).read_bytes())
+            if state.get("id") != loop_id:
+                loop_id = state.get("id")
+                history.clear()
             waiting = {}
             outgoing = json.loads(STATE.read_bytes()) if journal.exists() else {}
             logs = {}
@@ -283,8 +288,18 @@ def main():
                     session = None
                 current[key] = (activity, session)
                 logs[log] = list(activity.events)
+                if logs[log] and job.get("round") and job.get("project"):
+                    result_key = f"{job['project']}/{job['candidate']}/{job['round']}"
+                    history[result_key] = logs[log]
+            keep = {f"{j.get('project')}/{j.get('candidate')}/{j.get('round')}"
+                    for j in state.get("active_runs", [state])}
+            for result in state.get("recent", []):
+                parts = Path(result["path"]).parts
+                if len(parts) >= 2:
+                    keep.add(f"{parts[1]}/{result['candidate']}/{result['round']}")
+            history = {key: events for key, events in history.items() if key in keep}
             readers = current
-            payload = dict(loop=state["id"], logs=logs, waiting=waiting) if logs else {}
+            payload = dict(loop=state["id"], logs=logs, waiting=waiting, history=history) if logs or history else {}
             if payload != published:
                 temp = SNAPSHOT.with_suffix(".tmp")
                 temp.write_text(json.dumps(payload))

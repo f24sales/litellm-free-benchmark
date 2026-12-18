@@ -536,7 +536,14 @@ async function refreshEvents(s = state) {
 for (const id of ["current-run", "pi-action"]) el(id).addEventListener("toggle", () => refreshEvents());
 document.addEventListener("visibilitychange", () => refreshEvents());
 
-let lastActivity = "";
+function eventRows(events) {
+  return events.map(event => {
+    const row = document.createElement("li");
+    row.textContent = new Date(event.at).toISOString().slice(11, 19) + " UTC · " + event.action + " · " + event.status;
+    return row;
+  }).reverse();
+}
+let lastActivity = "", activityView = "";
 function renderLive(s) {
   const panel = el("live-activity");
   const collecting = s.phase === "Collecting output", publishing = s.phase === "Publishing to GitHub";
@@ -555,16 +562,16 @@ function renderLive(s) {
   }
   if (signature === lastActivity) return;
   lastActivity = signature;
-  const labels = events.map(event => {
-    const time = new Date(event.at).toISOString().slice(11, 19);
-    return time + " UTC · " + event.action + " · " + event.status;
-  }).reverse();
-  el("live-latest").textContent = progress || labels.shift() || "Waiting for a tool event…";
-  el("live-list").replaceChildren(...labels.map(label => {
-    const row = document.createElement("li");
-    row.textContent = label;
-    return row;
-  }));
+  const view = JSON.stringify([s.id, s.log_url, !!progress]);
+  const history = el("activity-history");
+  if (activityView !== view) {
+    history.open = !progress;
+    activityView = view;
+  }
+  const rows = eventRows(events);
+  el("live-latest").textContent = progress || rows.shift()?.textContent || "Waiting for a tool event…";
+  history.hidden = !rows.length;
+  el("live-list").replaceChildren(...rows);
 }
 
 let monitored = "", runListSignature = "";
@@ -611,8 +618,10 @@ function render(loop) {
   el("cancel-loop").disabled = s.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
+  const agentFinished = running && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
+  if (agentFinished) el("phase").textContent = "✅ " + (s.platform === "vibe" ? "Vibe" : "Pi") + " finished";
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
-  el("phase").className=s.status==="succeeded"?"success":(["failed","interrupted"].includes(s.status)?"error":"");
+  el("phase").className=(s.status==="succeeded" || (agentFinished && !s.cancelling))?"success":(["failed","interrupted"].includes(s.status)?"error":"");
   el("step").textContent=s.candidate?["Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
   const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
   el("count").textContent=s.mode === "infinite" ? s.completed+" candidate runs complete" : s.total?s.completed+" / "+s.total+" candidate runs complete":"";
@@ -622,12 +631,21 @@ function render(loop) {
   }
   updateTimers();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
-  const results=el("results");results.replaceChildren();
+  const results=el("results");
+  const openHistory = new Set([...results.querySelectorAll("details[open]")].map(d => d.dataset.path));
+  results.replaceChildren();
   if(s.recent?.length){const h=document.createElement("h3"),list=document.createElement("ul");h.textContent="Latest results";results.append(h,list);
     for(const item of [...s.recent].reverse()){const li=document.createElement("li"),link=document.createElement("a");
       li.textContent="Round "+item.round+" · "+item.candidate+" · "+item.files+" output file"+(item.files===1?"":"s")+" · ";
       link.textContent=item.commit.slice(0,8);link.href="https://github.com/f24sales/litellm-free-benchmark-private/tree/"+encodeURIComponent(item.commit)+"/"+item.path.split("/").map(encodeURIComponent).join("/");
-      li.append(link);list.append(li);}
+      li.append(link);
+      if (item.events?.length) {
+        const details=document.createElement("details"), summary=document.createElement("summary"), steps=document.createElement("ol");
+        details.dataset.path=item.path; details.open=openHistory.has(item.path);
+        summary.textContent="Recent steps"; steps.append(...eventRows(item.events));
+        details.append(summary,steps); li.append(details);
+      }
+      list.append(li);}
   }
   plan();
 }
