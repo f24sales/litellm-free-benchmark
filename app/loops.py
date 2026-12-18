@@ -80,30 +80,40 @@ def cancel(loop_id, scope, log_url=None):
         return state
 
 
-def start(runs, projects, commit=True):
+def start(runs, projects, commit=True, candidates=None):
     global _active, _cancel_loop, _cancel_candidate
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
     if commit is not True:
         raise HTTPException(400, "Each loop includes a private Git commit")
-    candidates = []
+    if candidates is not None and (not isinstance(candidates, dict) or set(candidates) != set(projects)):
+        raise HTTPException(400, "Select candidates for each project")
+    queue = []
     for name in dict.fromkeys(projects):
         project = runner.load_project(name)
+        available = {candidate["name"] for candidate in project["candidates"]}
+        wanted = available
+        if candidates is not None:
+            selection = candidates[name]
+            if not isinstance(selection, list) or not selection or not all(isinstance(s, str) and s in available for s in selection):
+                raise HTTPException(400, "Invalid candidate selection")
+            wanted = set(selection)
         for candidate in project["candidates"]:
-            runner.safe_id(candidate["name"])
-            candidates.append((project, candidate))
-    if not candidates:
-        raise HTTPException(400, "The selected projects have no candidates")
+            if candidate["name"] in wanted:
+                runner.safe_id(candidate["name"])
+                queue.append((project, candidate))
+    if not queue:
+        raise HTTPException(400, "Select at least one candidate")
     with _guard:
         if _active:
             raise HTTPException(409, "Another loop is already running")
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
-                     completed=0, total=runs * len(candidates), rounds=runs, recent=[])
+                     completed=0, total=runs * len(queue), rounds=runs, recent=[])
         _save(state)
         _cancel_loop = _cancel_candidate = False
         _active = True
         try:
-            threading.Thread(target=_execute, args=(copy.deepcopy(state), candidates), daemon=True).start()
+            threading.Thread(target=_execute, args=(copy.deepcopy(state), queue), daemon=True).start()
         except RuntimeError:
             _active = False
             raise

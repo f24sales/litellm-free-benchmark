@@ -1,14 +1,21 @@
 "use strict";
 const el = id => document.getElementById(id);
-const choiceKey = "f24.benchmark.projects";
-let projects = [], state = {status:"unknown"}, submitting = false;
-let selected = null, synced = false;
+const choiceKey = "f24.benchmark.excludedPlots";
+let projects = [], state = {status:"unknown"}, submitting = false, synced = false;
+let excluded = new Set(), legacyProjects = null;
 try {
   const saved = JSON.parse(localStorage.getItem(choiceKey));
-  if (Array.isArray(saved)) selected = new Set(saved);
+  if (Array.isArray(saved)) excluded = new Set(saved);
+  else legacyProjects = JSON.parse(localStorage.getItem("f24.benchmark.projects"));
 } catch {}
+const plotKey = (project, candidate) => JSON.stringify([project, candidate]);
 function remember() {
-  try { localStorage.setItem(choiceKey, JSON.stringify([...selected])); } catch {}
+  try { localStorage.setItem(choiceKey, JSON.stringify([...excluded])); } catch {}
+}
+function selection() {
+  const entries = projects.map(p => [p.name, p.candidates.map(c => c.name)
+    .filter(c => !excluded.has(plotKey(p.name, c)))]);
+  return Object.fromEntries(entries.filter(([, names]) => names.length));
 }
 async function request(path, method = "GET", data) {
   const options = {method, cache:"no-store", signal:AbortSignal.timeout(20000)};
@@ -23,24 +30,56 @@ async function request(path, method = "GET", data) {
   return body;
 }
 function plan() {
-  const n = projects.filter(p=>selected?.has(p.name)).reduce((a,p)=>a+p.candidates.length,0);
+  const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
   const rounds=el("rounds").valueAsNumber, valid=Number.isInteger(rounds)&&rounds>=1&&rounds<=100;
   const total=n*rounds;
-  el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a project and enter 1 to 100 rounds.";
+  el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
 async function loadProjects() {
   projects=await request("/api/projects");
-  if (selected === null) selected=new Set(projects.map(p=>p.name));
+  if (Array.isArray(legacyProjects)) {
+    for (const p of projects) if (!legacyProjects.includes(p.name)) {
+      for (const c of p.candidates) excluded.add(plotKey(p.name,c.name));
+    }
+    legacyProjects = null;
+    remember();
+  }
   const box=el("projects"), dropdown=el("candidate-project");
   box.replaceChildren(); dropdown.replaceChildren();
   for (const p of projects) {
-    const label=document.createElement("label"), input=document.createElement("input"), info=document.createElement("span");
-    label.className="project"; input.type="checkbox"; input.value=p.name; input.checked=selected.has(p.name);
-    input.addEventListener("change",()=>{if(input.checked)selected.add(p.name);else selected.delete(p.name);remember();plan();});
-    info.textContent=p.name;
-    for(const c of p.candidates){const row=document.createElement("small");row.textContent=c.name+" · "+c.model;info.append(row);}
-    label.append(input,info);box.append(label);dropdown.add(new Option(p.name,p.name));
+    const group = document.createElement("div"), heading = document.createElement("label");
+    const parent = document.createElement("input"), children = [];
+    group.className = "project";
+    parent.type = "checkbox";
+    heading.append(parent, document.createTextNode(p.name));
+    group.append(heading);
+    function refresh() {
+      const count = children.filter(input => input.checked).length;
+      parent.checked = count > 0 && count === children.length;
+      parent.indeterminate = count > 0 && count < children.length;
+      parent.disabled = children.length === 0;
+      plan();
+    }
+    function choose(input, checked) {
+      input.checked = checked;
+      const key = plotKey(p.name, input.value);
+      if (checked) excluded.delete(key); else excluded.add(key);
+    }
+    for (const c of p.candidates) {
+      const row = document.createElement("label"), input = document.createElement("input");
+      input.type = "checkbox"; input.value = c.name; input.checked = !excluded.has(plotKey(p.name,c.name));
+      row.className = "plot-choice";
+      row.append(input, document.createTextNode(c.name + " · " + c.model));
+      children.push(input); group.append(row);
+      input.onchange = () => { choose(input,input.checked); remember(); refresh(); };
+    }
+    parent.onchange = () => {
+      for (const input of children) choose(input,parent.checked);
+      remember(); refresh();
+    };
+    refresh();
+    box.append(group); dropdown.add(new Option(p.name,p.name));
   }
   if(!projects.length)box.textContent="No projects available.";
   plan();
@@ -230,8 +269,8 @@ async function poll(){
 el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
   submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
-  try {const names=projects.filter(p=>selected.has(p.name)).map(p=>p.name);
-    render(await request("/api/loop","POST",{projects:names,runs:el("rounds").valueAsNumber,commit:true}));
+  try {const candidates=selection(), names=Object.keys(candidates);
+    render(await request("/api/loop","POST",{projects:names,candidates,runs:el("rounds").valueAsNumber,commit:true}));
     if(matchMedia("(max-width:720px)").matches)document.querySelector(".status").scrollIntoView({block:"start"});}
   catch(err){el("selection-error").textContent=err.message; synced=false;}
   finally{submitting=false;revision++;render(state);}

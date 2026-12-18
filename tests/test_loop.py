@@ -12,6 +12,16 @@ from app import loops
 
 
 class LoopTests(unittest.TestCase):
+    def test_selected_plot_is_the_only_candidate_in_each_round(self):
+        project = {"candidates": [{"name": "plot_01"}, {"name": "plot_02"}]}
+        with patch.object(loops.runner, "load_project", return_value=project), \
+             patch.object(loops, "_save"), patch.object(loops, "_active", False), \
+             patch.object(loops.threading, "Thread") as thread:
+            state = loops.start(3, ["plots"], candidates={"plots": ["plot_02"]})
+            self.assertEqual(state["total"], 3)
+            queue = thread.call_args.kwargs["args"][1]
+            self.assertEqual([candidate["name"] for _, candidate in queue], ["plot_02"])
+
     def test_cancel_candidate(self):
         self.exercise(143, 'candidate')
 
