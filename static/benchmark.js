@@ -638,8 +638,10 @@ function capacityControls() {
     el("maxc").value = savedCapacity;
   }
   const extra = pendingCandidates.size;
-  const ceiling = state.status === "running" ? Math.min(100,(state.capacity?.maximum ?? savedCapacity) + extra) : 100;
   const active = state.active_runs?.length ?? (state.candidate ? 1 : 0);
+  const knownMaximum = state.capacity?.maximum ?? savedCapacity;
+  const additionalSlots = Math.max(0, extra - Math.max(0, savedCapacity - active));
+  const ceiling = state.status === "running" ? Math.min(100, knownMaximum + additionalSlots) : 100;
   let status = "";
   if (state.status === "running" && savedCapacity) {
     status = active + " active · Limit " + savedCapacity + ".";
