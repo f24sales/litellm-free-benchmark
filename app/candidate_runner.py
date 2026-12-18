@@ -93,6 +93,10 @@ def initialize_session(root, project, candidate, podman):
         return
 
 
+def area_path(root, project, candidate):
+    return root / "data" / "areas" / safe_id(project["name"]) / safe_id(candidate.get("plot") or candidate["name"])
+
+
 def prepare(root, project, candidate):
     name = safe_id(candidate["name"])
     runners = root / "custom" / safe_id(project["name"]) / "podman.json"
@@ -122,6 +126,14 @@ def prepare(root, project, candidate):
     container = safe_id(profile["name"])
     args = ["--pull=never", "--name", container, "--env-file", str(env),
             "-e", "PI_OFFLINE=1", "-e", "PI_MODEL=" + model, "-v", f"{workspace}:/workspace:rw"]
+    area = area_path(root, project, candidate)
+    if area.parent.is_dir():
+        if not area.is_dir():
+            raise HTTPException(409, "Candidate data directory is missing")
+        args.extend(["-v", f"{area}:/data:ro", "-e", "BENCHMARK_DATA_DIR=/data"])
+        for shared in workspace.glob("gen-map_Export_*/areas"):
+            if shared.is_dir():
+                args.extend(["--tmpfs", f"/workspace/{shared.relative_to(workspace)}:ro,size=4k"])
     if project.get("stages_dir"):
         for path in workspace.rglob("stage*.txt"):
             match = re.fullmatch(r"stage([0-9]+)\.txt", path.name)

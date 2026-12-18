@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .rpc import call
+from .plot_setup import NewPlot
 
 ROOT = Path(__file__).resolve().parent.parent
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
@@ -79,6 +80,16 @@ def run_log(cand: str, lines: int = 100):
 @app.get("/api/projects", dependencies=[Depends(auth)])
 def projects():
     return call("projects")
+
+
+@app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
+def plot_options(name: str):
+    return call("plotOptions", name=name)
+
+
+@app.post("/api/projects/{name}/plots", status_code=201, dependencies=[Depends(auth)])
+def create_plot(name: str, body: NewPlot):
+    return call("createPlot", name=name, candidate=body.model_dump())
 
 
 @app.post("/api/projects/{name}/candidates", dependencies=[Depends(auth)])

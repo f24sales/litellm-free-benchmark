@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .candidate_runner import child, ensure_runner, initialize_session, prepare, safe_id, stage_files
+from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, stage_files
 from .candidate_job import pi_command
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +76,9 @@ def load_project(name: str) -> dict:
                         proj[k] = {**proj[k], **v}
                     else:
                         proj[k] = v
+            for candidate in proj.get("candidates", []):
+                if "workspace" not in candidate and proj.get("roots", {}).get("workspace"):
+                    candidate["workspace"] = str(Path(proj["roots"]["workspace"]) / ("workspace_" + safe_id(candidate["name"])))
             return proj
     raise HTTPException(404, "project not found")
 
@@ -174,7 +177,7 @@ def record_completion(proc, event):
 
 def public_project(project):
     return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume") if key in candidate}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 

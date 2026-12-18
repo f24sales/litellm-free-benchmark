@@ -35,7 +35,11 @@ class CandidateSessionTests(unittest.TestCase):
             c = dict(name="plot", plot="plot", model="test", workspace=str(workspace), session_volume="demo_plot")
             project = dict(name="demo", roots={"workspace": str(workspace.parent)},
                            exec_command='pi "%stage_txt%"', image="local")
+            area = root / "data/areas/demo/plot"
+            area.mkdir(parents=True)
             _, _, _, args, argv, _ = runner.prepare(root, project, c)
+            self.assertIn(f"{area}:/data:ro", args)
+            self.assertIn(f"{workspace}:/workspace:rw", args)
             self.assertIn("demo_plot:/home/builder/.pi:nocopy", args)
             self.assertIn("--continue", argv)
             self.assertEqual(argv[argv.index("--name")+1], "default")

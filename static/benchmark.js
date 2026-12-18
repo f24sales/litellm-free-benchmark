@@ -36,86 +36,165 @@ function plan() {
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
+const expanded = new Set();
+const expandedBefore = new Set();
+let dialogProject;
+let dialogProfiles = [];
+let dialogVersion = 0;
+const dialog = el("new-plot");
+const form = el("plot-form");
+function fillSelect(input, values, preferred) {
+  input.replaceChildren(...values.map(v => new Option(v,v)));
+  if (values.includes(preferred)) input.value = preferred;
+}
+function showModels() {
+  const profile = dialogProfiles.find(p => p.name === form.elements.profile.value);
+  fillSelect(form.elements.model, profile?.models || [], profile?.default_model);
+}
+form.elements.profile.onchange = showModels;
+async function addPlot(project) {
+  const version = ++dialogVersion;
+  dialogProject = project;
+  form.reset();
+  el("plot-title").textContent = "Add candidate";
+  el("plot-project").textContent = project.name;
+  el("plot-error").textContent = "";
+  fillSelect(form.elements.stage, project.stages.map(String), "0");
+  dialogProfiles = [];
+  fillSelect(form.elements.profile, [], "");
+  showModels();
+  el("create-plot").disabled = true;
+  dialog.showModal();
+  try {
+    const options = await request("/api/projects/"+encodeURIComponent(project.name)+"/plot-options");
+    if (version !== dialogVersion) return;
+    const nameField = form.elements.name;
+    const replacement = document.createElement(options.areas === null ? "input" : "select");
+    replacement.name = "name";
+    replacement.required = true;
+    if (options.areas === null) {
+      replacement.pattern = "[a-zA-Z0-9][a-zA-Z0-9_-]*";
+      replacement.maxLength = 64;
+    } else {
+      fillSelect(replacement, options.areas);
+    }
+    nameField.replaceWith(replacement);
+    if (options.areas?.length === 0) throw Error("All prepared areas already have candidates.");
+    dialogProfiles = options.profiles;
+    fillSelect(form.elements.profile, dialogProfiles.map(p=>p.name));
+    showModels();
+    if (!dialogProfiles.length || !project.stages.length) throw Error("This project needs an installed profile and a stage.");
+    el("create-plot").disabled = false;
+  } catch (error) { if(version === dialogVersion) el("plot-error").textContent = error.message; }
+}
+el("close-plot").onclick = () => dialog.close();
+dialog.onclose = () => { dialogVersion++; };
+form.onsubmit = async event => {
+  event.preventDefault();
+  const project = dialogProject, body = Object.fromEntries(new FormData(form));
+  body.stage = Number(body.stage);
+  body.thinking ||= null;
+  body.stage_zero ||= null;
+  el("create-plot").disabled = true;
+  try {
+    await request("/api/projects/"+encodeURIComponent(project.name)+"/plots","POST",body);
+    excluded.delete(plotKey(project.name,body.name));
+    remember(); expanded.add(project.name);
+    dialog.close();
+    await loadProjects();
+    render(state);
+  } catch (error) { el("plot-error").textContent = error.message; el("create-plot").disabled = false; }
+};
+function stageSelect(project,candidate) {
+  const select = document.createElement("select");
+  select.className = "stage-select";
+  select.setAttribute("aria-label", candidate.name + " stage");
+  for (const stage of project.stages || []) select.add(new Option("Stage "+stage,stage));
+  select.value = String(candidate.stage);
+  select.disabled = !synced || state.status === "running";
+  select.onchange = async () => {
+    select.disabled = true;
+    try {
+      await request("/api/projects/"+encodeURIComponent(project.name)+"/candidates/"+encodeURIComponent(candidate.name)+"/stage","PUT",{stage:Number(select.value)});
+      candidate.stage = Number(select.value);
+    } catch (error) {
+      select.value = String(candidate.stage);
+      el("selection-error").textContent = error.message;
+    } finally { select.disabled = !synced || state.status === "running"; }
+  };
+  return select;
+}
 async function loadProjects() {
-  projects=await request("/api/projects");
+  projects = await request("/api/projects");
   if (Array.isArray(legacyProjects)) {
     for (const p of projects) if (!legacyProjects.includes(p.name)) {
       for (const c of p.candidates) excluded.add(plotKey(p.name,c.name));
     }
-    legacyProjects = null;
-    remember();
+    legacyProjects = null; remember();
   }
-  const box=el("projects"), dropdown=el("candidate-project");
-  box.replaceChildren(); dropdown.replaceChildren();
+  const box = el("projects");
+  box.replaceChildren();
   for (const p of projects) {
-    const group = document.createElement("div"), heading = document.createElement("label");
-    const parent = document.createElement("input"), children = [];
-    group.className = "project";
-    parent.type = "checkbox";
-    heading.append(parent, document.createTextNode(p.name));
-    group.append(heading);
+    const group = document.createElement("section"), head = document.createElement("div");
+    const parent = document.createElement("input"), toggle = document.createElement("button");
+    const title = document.createElement("b"), count = document.createElement("small");
+    const body = document.createElement("div"), children = [];
+    group.className = "project-card"; head.className = "project-head"; body.className = "project-body";
+    parent.type = "checkbox"; parent.setAttribute("aria-label","Select all candidates in "+p.name);
+    toggle.type = "button"; toggle.className = "project-toggle";
+    title.textContent = p.name; toggle.append(title,count);
+    body.id = "candidates-"+p.name; toggle.setAttribute("aria-controls",body.id);
+    function disclose(open) {
+      if (open) expanded.add(p.name); else expanded.delete(p.name);
+      body.hidden = !open; toggle.setAttribute("aria-expanded",String(open));
+    }
+    toggle.onclick = () => disclose(body.hidden);
     function refresh() {
-      const count = children.filter(input => input.checked).length;
-      parent.checked = count > 0 && count === children.length;
-      parent.indeterminate = count > 0 && count < children.length;
-      parent.disabled = children.length === 0;
+      const n = children.filter(input => input.checked).length;
+      parent.checked = n > 0 && n === children.length;
+      parent.indeterminate = n > 0 && n < children.length;
+      parent.disabled = !children.length;
+      count.textContent = n + " / " + children.length + " selected";
       plan();
     }
-    function choose(input, checked) {
+    function choose(input,checked) {
       input.checked = checked;
-      const key = plotKey(p.name, input.value);
+      const key = plotKey(p.name,input.value);
       if (checked) excluded.delete(key); else excluded.add(key);
-    }
-    for (const c of p.candidates) {
-      const row = document.createElement("label"), input = document.createElement("input");
-      input.type = "checkbox"; input.value = c.name; input.checked = !excluded.has(plotKey(p.name,c.name));
-      row.className = "plot-choice";
-      row.append(input, document.createTextNode(c.name + " · " + c.model));
-      children.push(input); group.append(row);
-      input.onchange = () => { choose(input,input.checked); remember(); refresh(); };
     }
     parent.onchange = () => {
       for (const input of children) choose(input,parent.checked);
-      remember(); refresh();
+      disclose(parent.checked); remember(); refresh();
     };
-    refresh();
-    box.append(group); dropdown.add(new Option(p.name,p.name));
-  }
-  if(!projects.length)box.textContent="No projects available.";
-  plan();
-}
-function stageControls() {
-  const box = el("stages");
-  box.replaceChildren();
-  for (const project of projects) {
-    for (const candidate of project.candidates) {
-      if (!project.stages?.length) continue;
-      const row = document.createElement("div");
-      row.className = "controls";
-      const base = "/api/projects/" + encodeURIComponent(project.name) + "/candidates/" + encodeURIComponent(candidate.name);
-      const label = document.createElement("span");
-      label.textContent = candidate.name + " · Stage " + candidate.stage;
-      row.append(label);
-      for (const [symbol, direction] of [["−", -1], ["+", 1]]) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "secondary";
-        button.textContent = symbol;
-        const next = project.stages[project.stages.indexOf(candidate.stage) + direction];
-        button.disabled = !synced || state.status === "running" || next === undefined;
-        button.onclick = async () => {
-          try {
-            await request(base + "/stage", "PUT", {stage: next});
-            await loadProjects();
-            stageKey = "";
-            render(state);
-          } catch (error) { el("selection-error").textContent = error.message; }
-        };
-        row.append(button);
-      }
-      box.append(row);
+    head.append(parent,toggle);
+    for (const c of p.candidates) {
+      const row = document.createElement("div"), label = document.createElement("label");
+      const input = document.createElement("input"), text = document.createElement("span");
+      const name = document.createElement("b"), model = document.createElement("small");
+      row.className = "plot-row"; label.className = "plot-label";
+      input.type = "checkbox"; input.value = c.name; input.checked = !excluded.has(plotKey(p.name,c.name));
+      name.textContent = c.name; model.textContent = c.model; text.append(name,model);
+      const dataStatus = document.createElement("small");
+      dataStatus.className = "data-status" + (c.data_available ? " present" : "");
+      dataStatus.textContent = c.data_available ? "/data available" : "/data missing";
+      text.append(dataStatus);
+      children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); };
+      label.append(input,text); row.append(label);
+      if (p.stages?.length) row.append(stageSelect(p,c));
+      body.append(row);
     }
+    const add = document.createElement("button");
+    add.type = "button"; add.className = "add-plot"; add.textContent = "+ Add candidate";
+    add.onclick = () => addPlot(p); body.append(add);
+    refresh();
+    if (!expandedBefore.has(p.name)) {
+      expandedBefore.add(p.name);
+      if (parent.checked || parent.indeterminate) expanded.add(p.name);
+    }
+    disclose(expanded.has(p.name)); group.append(head,body); box.append(group);
   }
+  if (!projects.length) box.textContent = "No projects available.";
+  plan();
 }
 
 for (const scope of ["candidate", "loop"]) {
@@ -125,7 +204,7 @@ for (const scope of ["candidate", "loop"]) {
     } catch (error) { el("network").textContent = error.message; }
   };
 }
-let stageKey = "";
+
 function elapsed(){
   if(!state.started)return "";
   const end=state.finished?Date.parse(state.finished):Date.now();
@@ -229,8 +308,7 @@ function render(s) {
   renderLive(s);
   renderActions(s);
   state=s; const running=s.status==="running", idle=s.status==="idle";
-  const key = JSON.stringify([projects, running, synced]);
-  if (stageKey !== key) { stageKey = key; stageControls(); }
+  for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced || running;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-controls").hidden = !running || upgrading;
@@ -277,9 +355,6 @@ el("loop-form").addEventListener("submit",async e=>{
 });
 el("rounds").addEventListener("input",plan);
 el("save").addEventListener("click",async()=>{try{await request("/api/runtime","PUT",{max_containers:+el("maxc").value});el("settings-message").textContent="Settings saved.";}catch(e){el("settings-message").textContent=e.message;}});
-el("candidate-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget,fields=Object.fromEntries(new FormData(form));try{
-  await request("/api/projects/"+encodeURIComponent(el("candidate-project").value)+"/candidates","POST",{...fields,plot:fields.name});await loadProjects();form.reset();el("settings-message").textContent="Candidate saved.";
-}catch(err){el("settings-message").textContent=err.message;}});
 loadProjects().catch(e=>{el("projects").textContent=e.message;});
 request("/health").then(h=>{el("maxc").value=h.runtime.max_containers;}).catch(e=>{el("settings-message").textContent=e.message;});
 setInterval(()=>{if(state.status==="running")el("elapsed").textContent=elapsed();},1000);

@@ -116,7 +116,8 @@ def session_for(state, started, activity):
     sessions = ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
     if sessions.is_dir():
         for path in sessions.glob("*.jsonl"):
-            if path.is_symlink() or path.stat().st_mtime < started.timestamp():
+            # Filesystem timestamps can be rounded below the first event time.
+            if path.is_symlink() or path.stat().st_mtime < started.timestamp() - 1:
                 continue
             with path.open("rb") as stream:
                 for raw in stream:

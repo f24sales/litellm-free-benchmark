@@ -6,7 +6,7 @@
 <main class="wrap"><h1>Benchmark runs</h1>
 <div class="layout"><section class="panel"><h2>Start a loop</h2>
 <form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
-<div id="stages"></div><div class="controls"><label>Rounds <input id="rounds" type="number" value="1" min="1" max="100" required></label>
+<div class="controls"><label>Rounds <input id="rounds" type="number" value="1" min="1" max="100" required></label>
 <button id="start" disabled>Start loop</button></div><p id="plan" class="muted"></p><p id="selection-error" role="alert"></p></form></section>
 <section class="panel status"><h2>Run status</h2><div class="statusline" role="status"><span id="wheel" class="wheel" hidden></span><strong id="phase">Connecting…</strong></div>
 <div class="controls" id="cancel-controls" hidden><button type="button" id="cancel-candidate">Cancel candidate</button><button type="button" id="cancel-loop">Cancel loop</button></div><p id="step"></p><section id="live-activity" hidden><h3>Live activity</h3>
@@ -18,5 +18,12 @@
 <details><summary>Publish to GitHub · <span id="publish-status"></span></summary><p id="publish-detail"></p></details>
 </details><div id="results"></div></section></div>
 <details class="settings panel"><summary>Runner settings</summary><div class="controls"><label>Maximum containers <select id="maxc"><option>1</option><option>2</option></select></label><button type="button" class="secondary" id="save">Save</button></div>
-<details><summary>Add a candidate</summary><form id="candidate-form" class="candidate-fields"><label>Project<select id="candidate-project"></select></label><label>Candidate ID<input name="name" required></label><label>Model route<input name="model" required></label><label>Workspace path<input name="workspace" required></label><button class="secondary">Add candidate</button></form></details><p id="settings-message" role="status"></p></details>
-</main></body></html>
+<p id="settings-message" role="status"></p></details>
+</main>
+<dialog id="new-plot" aria-labelledby="plot-title"><form id="plot-form">
+<div class="dialog-heading"><div><small id="plot-project"></small><h2 id="plot-title">Add candidate</h2></div><button type="button" class="secondary" id="close-plot" aria-label="Close">×</button></div>
+<label>Candidate ID<input name="name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" maxlength="64" placeholder="plot_03" autofocus></label>
+<div class="form-pair"><label>Runner profile<select name="profile" required></select></label><label>Starting stage<select name="stage" required></select></label></div>
+<label>Model<select name="model" required></select></label>
+<div class="form-pair"><label>Default thinking<select name="thinking"><option value="">Model default</option><option>low</option><option>medium</option><option>high</option></select></label><label>Stage 0 thinking<select name="stage_zero"><option value="">Use default</option><option>low</option><option>medium</option><option>high</option></select></label></div>
+<p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog></body></html>

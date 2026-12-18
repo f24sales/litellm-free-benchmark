@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import loops, runner
+from . import loops, runner, plot_setup
 from .rpc import MAX_MESSAGE
 
 
@@ -20,7 +20,27 @@ def runtime(maximum):
     return runner.set_runtime(runner.RuntimeIn(max_containers=maximum))
 
 
+def plot_options(name):
+    project = runner.load_project(name)
+    areas = runner.ROOT / "data/areas" / name
+    used = {c.get("plot", c["name"]) for c in project["candidates"]}
+    return {"profiles": plot_setup.choices(runner.ROOT, project),
+            "areas": sorted(p.name for p in areas.iterdir() if p.is_dir() and p.name not in used)
+            if areas.is_dir() else None}
+
+
+def create_plot(name, candidate):
+    with runner._lock:
+        project = runner.load_project(name)
+        source = runner.PROJECTS / name / "project.json"
+        if not source.is_file():
+            raise HTTPException(409, "Project directory required")
+        plot_setup.create(runner.ROOT, source, project, plot_setup.NewPlot(**candidate))
+        return runner.public_project(runner.load_project(name))
+
+
 ACTIONS = {
+    "plotOptions": plot_options, "createPlot": create_plot,
     "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,
     "health": runner.health, "projects": runner.list_projects, "log": runner.run_log,
