@@ -16,16 +16,22 @@ function confirmAction(title, detail, accept, back) {
 }
 
 const choiceKey = "f24.benchmark.excludedPlots";
+const failureKey = "f24.benchmark.dismissedFailures";
+let dismissed = new Map();
 let projects = [], state = {status:"unknown"}, submitting = false, synced = false;
 let excluded = new Set(), legacyProjects = null;
 try {
+  dismissed = new Map(JSON.parse(localStorage.getItem(failureKey)) || []);
   const saved = JSON.parse(localStorage.getItem(choiceKey));
   if (Array.isArray(saved)) excluded = new Set(saved);
   else legacyProjects = JSON.parse(localStorage.getItem("f24.benchmark.projects"));
 } catch {}
 const plotKey = (project, candidate) => JSON.stringify([project, candidate]);
 function remember() {
-  try { localStorage.setItem(choiceKey, JSON.stringify([...excluded])); } catch {}
+  try {
+    localStorage.setItem(choiceKey, JSON.stringify([...excluded]));
+    localStorage.setItem(failureKey, JSON.stringify([...dismissed]));
+  } catch {}
 }
 function selection() {
   const entries = projects.map(p => [p.name, p.candidates.map(c => c.name)
@@ -384,13 +390,28 @@ function syncLoopSelection(loop) {
   selectionLoop = id;
   const single = singleRound(loop);
   const enrolled = new Set((single ? loop.queue.slice(0,loop.position || 0) : loop.queue || []).map(([p,c]) => plotKey(p,c)));
+  const paused = new Map((loop.deselected || []).map(item => [plotKey(item.project,item.candidate), item.event]));
   const waiting = single ? waitingDraft || new Set(waitingKeys(loop)) : pendingCandidates;
   if (single) for (const key of enrolled) waiting.delete(key);
   for (const input of document.querySelectorAll(".plot-label input")) {
     const key = plotKey(input.dataset.project, input.value);
-    if (enrolled.has(key)) pendingCandidates.delete(key);
+    const failure = paused.get(key);
+    if (failure && dismissed.get(key) !== failure) {
+      excluded.add(key);
+      dismissed.set(key, failure);
+      waiting.delete(key);
+      remember();
+    }
+    if (enrolled.has(key)) {
+      pendingCandidates.delete(key);
+      if (dismissed.delete(key)) {
+        excluded.delete(key);
+        remember();
+      }
+    }
     input.checked = running ? enrolled.has(key) || waiting.has(key) : !excluded.has(key);
     input.disabled = running && enrolled.has(key);
+    input.closest(".plot-label").querySelector(".paused-note").hidden = !failure || input.checked;
   }
   for (const card of document.querySelectorAll(".project-card")) card.refreshCount();
 }
@@ -431,6 +452,7 @@ async function loadProjects() {
     function choose(input,checked) {
       if (input.disabled) return;
       input.checked = checked;
+      if (checked) input.closest(".plot-label").querySelector(".paused-note").hidden = true;
       const key = plotKey(p.name,input.value);
       if (singleRound(state)) {
         waitingDraft ??= new Set(waitingKeys(state));
@@ -454,7 +476,11 @@ async function loadProjects() {
       const dataStatus = document.createElement("small");
       dataStatus.className = "data-status" + (c.data_available ? " present" : "");
       dataStatus.textContent = c.data_available ? "/data available" : "/data missing";
-      text.append(dataStatus);
+      const paused = document.createElement("small");
+      paused.className = "paused-note";
+      paused.hidden = true;
+      paused.textContent = "Stopped · Select to retry";
+      text.append(dataStatus, paused);
       children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); capacityControls(); plan(); };
       label.append(input,text); row.append(label);
       if (p.stages?.length) row.append(stageSelect(p,c));
@@ -843,7 +869,8 @@ function capacityControls() {
   const single = singleRound(state);
   const scheduled = single ? waitingKeys(state) : [];
   const waiting = single && waitingDraft ? [...waitingDraft] : scheduled;
-  const changed = single && JSON.stringify(scheduled) !== JSON.stringify(waiting);
+  const changed = single ? JSON.stringify(scheduled) !== JSON.stringify(waiting)
+    : running && state.mode === "infinite" && pendingCandidates.size > 0;
   const baseline = running ? (single ? Math.max(1, Math.min(state.capacity?.current ?? savedCapacity ?? 1, active + scheduled.length)) : active) : savedCapacity ?? 1;
   const floor = running ? Math.max(1, active) : 1;
   const queued = Math.max(0, (state.capacity?.maximum ?? 0) - (savedCapacity ?? 0));
@@ -868,7 +895,9 @@ el("save").onclick = async () => {
   const running = state.status === "running";
   const single = singleRound(state);
   const maximum = running && !single ? Math.max(savedCapacity, target) : target;
-  const additions = running ? [...pendingCandidates].slice(0, target - activeRunCount()).map(k => JSON.parse(k)) : [];
+  const additions = running ? [...pendingCandidates]
+    .slice(0, state.mode === "infinite" ? pendingCandidates.size : target - activeRunCount())
+    .map(k => JSON.parse(k)) : [];
   capacityPending = true;
   capacityControls();
   try {
@@ -879,12 +908,13 @@ el("save").onclick = async () => {
     const count = names.length;
     const detail = count ? "This will start " + count + " new run" + (count === 1 ? "" : "s") + " now. " + names.join(", ")
       : "This will start 0 new runs now.";
-    const later = single ? change.waiting.slice(count).map(([,candidate]) => candidate) : [];
+    const later = (single ? change.waiting : change.additions).filter(([p,c]) =>
+      !offer.jobs.some(([project,candidate]) => project === p && candidate === c)).map(([,c]) => c);
     const removed = single ? offer.previous_queue.slice(offer.position).filter(([p,c]) =>
       !change.waiting.some(([project,candidate]) => project === p && candidate === c)) : [];
     const message = detail + (later.length ? " Waiting: " + later.join(", ") + "." : "") +
       (removed.length ? " Remove from queue: " + removed.map(([,c]) => c).join(", ") + "." : "");
-    if (!await confirmAction(single ? "Save this round?" : change.additions.length ? "Start selected candidates?" : "Set parallel runs to " + maximum + "?", message, "Save", "Go back")) return;
+    if (!await confirmAction(single ? "Save this round?" : change.additions.length ? "Add selected candidates?" : "Set parallel runs to " + maximum + "?", message, "Save", "Go back")) return;
     const result = await request("/api/runtime", "PUT", {...change, expected:offer});
     draftTarget = null;
     if (single) {
@@ -897,7 +927,7 @@ el("save").onclick = async () => {
     savedCapacity = result.max_containers;
     if (change.additions.length) render(await request("/api/loop"));
     if (state.capacity) state.capacity = {...state.capacity, current:savedCapacity};
-    el("settings-message").textContent = running ? "Starting " + names.join(", ") + "." : "Parallel run limit set to " + savedCapacity + ".";
+    el("settings-message").textContent = running ? (count ? "Starting " + names.join(", ") + "." : "Candidate queue saved.") : "Parallel run limit set to " + savedCapacity + ".";
   } catch (error) { el("settings-message").textContent = error.message; }
   finally { capacityPending = false; capacityControls(); }
 };

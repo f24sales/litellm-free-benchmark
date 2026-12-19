@@ -72,6 +72,7 @@ class LoopState(Message):
     phase: str | None = None
     active_runs: list[dict] | None = None
     recent: list[dict] | None = None
+    deselected: list[dict[str, str]] | None = None
 
 
 class View(Message):

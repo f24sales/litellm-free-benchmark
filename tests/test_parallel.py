@@ -126,3 +126,78 @@ def test_one_run_edits_only_waiting_candidates(tmp_path):
         loops.capacity(1, loop_id="live", waiting=[], expected=remove)
         assert loops._read()["queue"] == [["demo", "left"]]
         assert loops._read()["total"] == 1
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_infinite_deselects_failed_candidate_until_manual_retry(tmp_path, limit):
+    project = dict(name="demo", roots={"workspace": str(tmp_path)}, candidates=[
+        dict(name=name, model=name, workspace=str(tmp_path / name)) for name in ("bad", "good")])
+    calls = []
+    release = threading.Event()
+    entered = threading.Event()
+    retried = threading.Event()
+
+    def launch(name, cand, **kwargs):
+        calls.append(cand)
+        proc = Mock()
+        if cand == "bad":
+            if calls.count("bad") == 2:
+                retried.set()
+            proc.wait.return_value = 1
+        else:
+            entered.set()
+            proc.wait.side_effect = lambda: 0 if release.wait(5) else 1
+        return dict(started=loops.now(), log=f"{cand}-{len(calls)}.log", stage="stage1.txt"), proc
+
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.runner, "runtime", return_value={"max_containers": limit}), \
+         patch.object(loops.runner, "start_candidate", side_effect=launch), \
+         patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
+         patch.object(loops.results, "snapshot", return_value=("out", 1)), \
+         patch.object(loops.results, "publish_snapshot", return_value="abc"):
+        run = loops.start(1, ["demo"], mode="infinite")
+        try:
+            assert entered.wait(2)
+            with loops._changed:
+                assert loops._changed.wait_for(lambda: loops.status()["queue"] == [["demo", "good"]], timeout=2)
+            live = loops.status()
+            assert live["status"] == "running" and live["deselected"][0]["candidate"] == "bad"
+            assert "failure" not in live
+            params = dict(additions=[["demo", "bad"]], loop_id=run["id"])
+            offer = loops.capacity(limit, preview=True, **params)
+            assert offer["jobs"] == ([["demo", "bad"]] if limit == 2 else [])
+            assert calls.count("bad") == 1
+            loops.capacity(limit, expected=offer, **params)
+            if limit == 1:
+                release.set()
+            assert retried.wait(2)
+            with loops._changed:
+                assert loops._changed.wait_for(lambda: len(loops.status()["failed_runs"]) == 2, timeout=2)
+            assert loops.status()["deselected"][0]["event"] != live["deselected"][0]["event"]
+            loops.change_mode(run["id"], "once", 1)
+        finally:
+            release.set()
+            with loops._changed:
+                assert loops._changed.wait_for(lambda: not loops._active, timeout=3)
+        assert calls.count("bad") == 2
+        with patch.object(loops.threading, "Thread"):
+            try:
+                assert loops.start(1, ["demo"])["queue"] == [("demo", "good")]
+            finally:
+                loops._active = False
+
+
+def test_infinite_stops_when_every_candidate_fails(tmp_path):
+    project = dict(name="demo", roots={"workspace": str(tmp_path)},
+                   candidates=[dict(name="only", model="m", workspace=str(tmp_path / "only"))])
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.results, "private_repo", side_effect=HTTPException(409, "Test failure")):
+        loops.start(1, ["demo"], mode="infinite")
+        with loops._changed:
+            assert loops._changed.wait_for(lambda: not loops._active, timeout=2)
+        state = loops.status()
+        assert state["status"] == "failed"
+        assert state["queue"] == [] and state["position"] == 1
+        assert state["detail"] == "Test failure"

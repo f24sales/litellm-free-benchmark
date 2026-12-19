@@ -97,7 +97,8 @@ def cancel(loop_id, scope, log_url=None):
 def change_mode(loop_id, mode, runs, remaining=False):
     with _guard:
         state = _read()
-        if not _active or state.get("id") != loop_id or state["status"] != "running" or _cancel_loop:
+        if (not _active or state.get("id") != loop_id or state["status"] != "running"
+                or _cancel_loop or state.get("queue_size") == 0):
             raise HTTPException(409, "Loop is no longer available")
         set_mode(state, mode, runs)
         if remaining and mode == "loop":
@@ -156,11 +157,12 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
     with _guard:
         if _active:
             raise HTTPException(409, "Another loop is already running")
+        deselected = _read().get("deselected", [])
         queue = []
         for name in dict.fromkeys(projects):
             project = runner.load_project(name)
             available = {candidate["name"] for candidate in project["candidates"]}
-            wanted = available
+            wanted = available - {item["candidate"] for item in deselected if item["project"] == name}
             if candidates is not None:
                 selection = candidates[name]
                 if not isinstance(selection, list) or not selection or not all(isinstance(s, str) and s in available for s in selection):
@@ -181,6 +183,8 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
         state["queue_size"] = len(queue)
         state["queue"] = queue
+        state["deselected"] = deselected
+        reselect(state, queue)
         set_mode(state, mode, runs)
         _save(state)
         _cancel_loop = False
@@ -215,10 +219,30 @@ def upcoming(state, maximum):
     return ready
 
 
+def reselect(state, pairs):
+    selected = set(map(tuple, pairs))
+    state["deselected"] = [item for item in state.get("deselected", [])
+                           if (item["project"], item["candidate"]) not in selected]
+
+
+def withdraw(state, job):
+    """Remove a failed candidate without changing the next turn or reusing slot IDs."""
+    queue = state["queue"]
+    cursor = state["position"] % len(queue)
+    target = (job["project"], job["candidate"])
+    rotation = [pair for pair in queue[cursor:] + queue[:cursor] if tuple(pair) != target]
+    offset = state["position"] % len(rotation) if rotation else 0
+    state["queue"] = rotation[-offset:] + rotation[:-offset] if offset else rotation
+    state["queue_size"] = len(rotation)
+    state.setdefault("deselected", []).append(dict(project=target[0], candidate=target[1],
+                                                   event=f"{state['id']}:{job['slot']}"))
+
+
 def enroll(state, additions):
     """Put new candidates next in line while preserving the previous rotation."""
     queue = list(state["queue"])
     cursor = state["position"] % len(queue)
+    reselect(state, additions)
     rotation = additions + queue[cursor:] + queue[:cursor]
     offset = state["position"] % len(rotation)
     state["queue"] = rotation[-offset:] + rotation[:-offset] if offset else rotation
@@ -261,6 +285,7 @@ def edit_waiting(state, waiting, maximum, preview, expected):
         return offer
     if expected != offer:
         raise HTTPException(409, "The queue changed. Review the candidate list again.")
+    reselect(state, waiting)
     _save(state)
     _changed.notify_all()
     return {"max_containers": maximum}
@@ -281,7 +306,7 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, 
         if running and maximum < current:
             raise HTTPException(409, "Only increases are available during a loop")
         if additions:
-            if not running or state["id"] != loop_id or _cancel_loop or state.get("failure"):
+            if not running or state["id"] != loop_id or not state["queue"] or _cancel_loop or state.get("failure"):
                 raise HTTPException(409, "Run has changed")
             known = {tuple(pair) for pair in state["queue"]}
             for name, cand in additions:
@@ -292,7 +317,7 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, 
                 known.add((name, cand))
             enroll(state, list(additions))
         jobs = upcoming(state, maximum) if running and (maximum > current or additions) and not _cancel_loop and not state.get("failure") else []
-        if additions and not {tuple(pair) for pair in additions} <= set(jobs):
+        if state.get("mode") != "infinite" and additions and not {tuple(pair) for pair in additions} <= set(jobs):
             raise HTTPException(409, "Select only candidates that fit the available slots")
         if running and maximum > current and len(jobs) < maximum - current:
             raise HTTPException(409, "There are no more selected candidates ready to run")
@@ -320,9 +345,9 @@ def _execute(state, candidates, position=0):
     state.update(queue=candidates, position=position, active_runs=[])
     failure = None
 
-    def persist(**fields):
+    def persist(*, withdrawn=None, **fields):
         disk = _read()
-        for key in ("total", "rounds", "mode", "cancelling", "queue", "queue_size"):
+        for key in ("total", "rounds", "mode", "cancelling", "queue", "queue_size", "deselected"):
             if key in disk:
                 state[key] = disk[key]
         state["once_limit"] = disk.get("once_limit")
@@ -330,11 +355,14 @@ def _execute(state, candidates, position=0):
         if active:
             state.update(next(iter(active.values())))
         state.update(fields)
+        if withdrawn is not None:
+            withdraw(state, withdrawn)
         _save(state)
 
     def perform(job):
         nonlocal failure
         name, cand = job["project"], job["candidate"]
+        reason = None
         try:
             predecessor = _retiring
             if predecessor and job["slot"] == 1:
@@ -413,15 +441,22 @@ def _execute(state, candidates, position=0):
             with _changed:
                 reason = exc.detail if isinstance(exc, HTTPException) else "Candidate failed. See the runner journal."
                 state.setdefault("failed_runs", []).append({**job, "detail": reason})
-                failure = failure or reason
-                state["failure"] = failure
+
         finally:
             with _changed:
                 if _retiring and job["slot"] == 1:
                     _retiring.done.set()
+                cancelled = job.get("log_url") in _cancelled_logs
                 _cancelled_logs.discard(job.get("log_url"))
                 del active[job["slot"]]
-                persist()
+                infinite = (reason is not None or cancelled) and _read().get("mode") == "infinite"
+                remove = infinite and not _cancel_loop
+                if reason is not None and not infinite:
+                    failure = failure or reason
+                    state["failure"] = failure
+                persist(withdrawn=job if remove else None)
+                if remove and not state["queue"]:
+                    failure = reason or "No candidates remain in this loop."
                 _changed.notify_all()
 
     with _changed:
