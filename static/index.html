@@ -39,6 +39,14 @@
 <div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>
 <div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><div class="controls"><button type="button" class="secondary" id="stage-prev" aria-label="Previous starting stage">−</button><output id="selected-stage"></output><button type="button" class="secondary" id="stage-next" aria-label="Next starting stage">+</button></div><button id="save-plan">Save stages</button>
 </form></dialog>
+<dialog id="project-prompt" aria-labelledby="project-prompt-title"><form id="project-prompt-form">
+<div class="dialog-heading"><div><small id="prompt-project"></small><h2 id="project-prompt-title">Project prompt</h2></div><button type="button" class="secondary" id="close-prompt" aria-label="Close">×</button></div>
+<label for="prompt-text">Instructions sent to each candidate</label>
+<textarea id="prompt-text" rows="9" maxlength="16000" required></textarea>
+<small>$PATH = /instructions · $STAGE = selected stage filename · $DATA = /data · $WORKSPACE = /workspace · $EXPORT = /workspace/exports</small>
+<p>Changes apply when the next candidate starts.</p>
+<p id="prompt-error" role="alert"></p><button id="save-prompt" type="submit">Save prompt</button>
+</form></dialog>
 <dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
 <form method="dialog">
   <h2 id="confirm-title"></h2>

@@ -44,6 +44,42 @@ async function request(path, method = "GET", data) {
   if (!response.ok) throw Error(typeof body.detail === "string" ? body.detail : "Request failed (HTTP " + response.status + ").");
   return body;
 }
+const promptDialog = el("project-prompt");
+let promptRequest = 0;
+async function openProjectPrompt(project) {
+  const id = ++promptRequest;
+  const path = "/api/projects/" + encodeURIComponent(project.name) + "/prompt";
+  el("prompt-project").textContent = project.name;
+  el("prompt-error").textContent = "";
+  el("prompt-text").value = "";
+  el("prompt-text").disabled = el("save-prompt").disabled = true;
+  promptDialog.showModal();
+  try {
+    const saved = await request(path);
+    if (id !== promptRequest || !promptDialog.open) return;
+    el("prompt-text").value = saved.text;
+    el("prompt-text").disabled = el("save-prompt").disabled = false;
+    el("project-prompt-form").onsubmit = async event => {
+      event.preventDefault();
+      el("save-prompt").disabled = true;
+      try {
+        await request(path, "PUT", {text: el("prompt-text").value, expected: saved.revision});
+        if (id === promptRequest && promptDialog.open) {
+          promptDialog.close();
+          el("settings-message").textContent = "Project prompt saved.";
+        }
+      } catch (error) {
+        if (id === promptRequest) {
+          el("prompt-error").textContent = error.message;
+          el("save-prompt").disabled = false;
+        }
+      }
+    };
+  } catch (error) {
+    if (id === promptRequest) el("prompt-error").textContent = error.message;
+  }
+}
+el("close-prompt").onclick = () => promptDialog.close();
 let selectedMode = "loop", savingMode = false;
 function plan() {
   const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
@@ -393,6 +429,14 @@ async function loadProjects() {
     const add = document.createElement("button");
     add.type = "button"; add.className = "add-plot"; add.textContent = "+ Add candidate";
     add.onclick = () => addPlot(p); body.append(add);
+    if (p.has_prompt) {
+      const editPrompt = document.createElement("button");
+      editPrompt.type = "button";
+      editPrompt.className = "secondary";
+      editPrompt.textContent = "Project prompt";
+      editPrompt.onclick = () => openProjectPrompt(p);
+      body.append(editPrompt);
+    }
     refresh();
     if (!expandedBefore.has(p.name)) {
       expandedBefore.add(p.name);

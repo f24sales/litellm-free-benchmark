@@ -106,6 +106,21 @@ def set_stage_plan(name: str, cand: str, body: StagePlan):
     return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
 
 
+class PromptEdit(BaseModel):
+    text: str = Field(min_length=1, max_length=16000)
+    expected: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@app.get("/api/projects/{name}/prompt", dependencies=[Depends(auth)])
+def get_project_prompt(name: str):
+    return call("projectPrompt", name=name)
+
+
+@app.put("/api/projects/{name}/prompt", dependencies=[Depends(auth)])
+def edit_project_prompt(name: str, body: PromptEdit):
+    return call("projectPrompt", name=name, **body.model_dump())
+
+
 @app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
 def plot_options(name: str):
     return call("plotOptions", name=name)

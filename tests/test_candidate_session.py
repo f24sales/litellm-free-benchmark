@@ -48,6 +48,23 @@ class CandidateSessionTests(unittest.TestCase):
             self.assertIn("demo_plot:/home/builder/.pi:nocopy", args)
             self.assertIn("--continue", argv)
             self.assertEqual(argv[argv.index("--name")+1], "default")
+            guides = root / "data/projects/demo"
+            guides.mkdir(parents=True)
+            template = "Read $PATH/infra.txt and $PATH/mcprep_skill.txt, then $PATH/$STAGE. Save to $EXPORT."
+            (guides / "prompt.txt").write_text(template)
+            for filename in ("infra.txt", "mcprep_skill.txt"):
+                (guides / filename).write_text("Private guide")
+            plan = runner.prepare(root, project, c)
+            self.assertIn("/instructions/stage1.txt", plan[4][-1])
+            self.assertIn("/workspace/exports", plan[4][-1])
+            for filename in ("infra.txt", "mcprep_skill.txt"):
+                self.assertIn(f"{guides / filename}:/instructions/{filename}:ro", plan[3])
+            revision = runner.project_prompt.revision(template)
+            runner.project_prompt.save(guides, template + " Updated.", revision)
+            self.assertTrue(runner.prepare(root, project, c)[4][-1].endswith("Updated."))
+            with self.assertRaises(runner.HTTPException) as conflict:
+                runner.project_prompt.save(guides, template, revision)
+            self.assertEqual(conflict.exception.status_code, 409)
             models.write_text('{"providers":{"example":{"models":[{"id":"test"},{"id":"other"}]}}}')
             c.update(stage_model={"1": "other"}, stage_thinking={"1": "high"}, stage_platform={"1": "pi"})
             _, _, _, args, argv, _ = runner.prepare(root, project, c)

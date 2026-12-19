@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import loops, runner, plot_setup
+from . import loops, runner, plot_setup, project_prompt
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -89,7 +89,18 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
         return runner.public_project(runner.load_project(name))
 
 
+def project_prompt_settings(name, text=None, expected=None):
+    runner.load_project(name)
+    folder = runner.PROJECTS / name
+    with runner._lock:
+        if text is not None:
+            project_prompt.save(folder, text, expected)
+        current = project_prompt.read(folder)
+        return {"text": current, "revision": project_prompt.revision(current)}
+
+
 ACTIONS = {
+    "projectPrompt": project_prompt_settings,
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
     "continueCompleted": loops.continue_completed, "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,

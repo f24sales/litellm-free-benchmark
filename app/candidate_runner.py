@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from . import project_prompt
 from .prompt_options import SCHEME_PROMPT
 
 
@@ -215,6 +216,18 @@ def prepare(root, project, candidate, *, scheme=False):
         for shared in workspace.glob("gen-map_Export_*/areas"):
             if shared.is_dir():
                 args.extend(["--tmpfs", f"/workspace/{shared.relative_to(workspace)}:ro,size=4k"])
+    instructions = Path(os.environ.get("ORCHESTRATOR_PROJECTS", root / "data/projects")) / safe_id(project["name"])
+    instruction_files = []
+    if (instructions / "prompt.txt").exists():
+        if not area.is_dir():
+            raise HTTPException(409, "The project prompt requires candidate data.")
+        prompt = project_prompt.render(project_prompt.read(instructions), stage.name)
+        for filename in ("infra.txt", "mcprep_skill.txt"):
+            source = instructions / filename
+            if source.is_symlink() or not source.is_file():
+                raise HTTPException(409, f"Missing project instruction file: {filename}")
+            instruction_files.append(source.stat().st_ino)
+            args.extend(["-v", f"{source}:/instructions/{filename}:ro"])
     if project.get("stages_dir"):
         for path in workspace.rglob("stage*.txt"):
             match = re.fullmatch(r"stage([0-9]+)\.txt", path.name)
@@ -261,7 +274,7 @@ def prepare(root, project, candidate, *, scheme=False):
     owner = project["name"] + "/" + name
     # Podman captures the inode of a single-file bind when creating the container.
     stat = catalog.stat()
-    digest = hashlib.sha256(json.dumps([args, stat.st_dev, stat.st_ino, stage.stat().st_ino,
+    digest = hashlib.sha256(json.dumps([args, instruction_files, stat.st_dev, stat.st_ino, stage.stat().st_ino,
                                      helper.stat().st_ino if helper.is_file() else None]).encode()
                             + env.read_bytes()).hexdigest()
     if scheme:

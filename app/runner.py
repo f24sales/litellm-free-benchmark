@@ -178,7 +178,7 @@ def record_completion(proc, event):
 
 
 def public_project(project):
-    return {"name": project["name"], "stages": sorted(stage_files(project)), "candidates": [
+    return {"name": project["name"], "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
         {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
