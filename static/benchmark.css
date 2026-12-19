@@ -84,3 +84,5 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
   .plot-label { gap:.45rem; }
   .plot-label span { min-width:0; }
 }
+.page-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0 12px; }
+.page-heading a { color:var(--accent); display:inline-flex; align-items:center; min-height:44px; text-underline-offset:4px; }

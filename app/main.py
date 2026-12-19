@@ -7,14 +7,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.security import APIKeyCookie, HTTPBearer
+from fastapi_offline import FastAPIOffline
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
-from . import mode_handoff, gallery_api
+from . import api_docs, mode_handoff, gallery_api
 from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,17 +31,38 @@ async def lifespan(app):
         stop.set()
 
 
-app = FastAPI(title="litellm-free-benchmark orchestrator", lifespan=lifespan)
+app = FastAPIOffline(
+    title="F24 SALES Benchmark", lifespan=lifespan, favicon_url="/favicon.svg",
+    description=(
+        "Use your signed-in Benchmark session or choose **Authorize** and enter the token "
+        "without the Bearer prefix. Start with GET /api/projects. "
+        "POST and PUT requests change the live benchmark."
+    ),
+    swagger_ui_parameters={"docExpansion": "none", "filter": True, "validatorUrl": None},
+)
 
 
-def auth(request: Request, authorization: str = Header(default="")):
-    if not BEARER or not (
-            authorization == f"Bearer {BEARER}"
-            or request.cookies.get("orchestrator_bearer") == BEARER):
-        raise HTTPException(401, "unauthorized")
+def authed(request: Request) -> bool:
+    return bool(BEARER) and (
+        request.headers.get("authorization") == f"Bearer {BEARER}"
+        or request.cookies.get("orchestrator_bearer") == BEARER)
 
 
-app.include_router(gallery_api.router, dependencies=[Depends(auth)])
+def auth(request: Request):
+    if not authed(request):
+        raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": "Bearer"})
+
+
+# Describe both credentials as alternatives. Keep the same check as the WebUI.
+api = APIRouter(dependencies=[
+    Depends(HTTPBearer(auto_error=False, scheme_name="Bearer")),
+    Depends(APIKeyCookie(name="orchestrator_bearer", auto_error=False, scheme_name="Session")),
+    Depends(auth),
+], responses={
+    401: {"description": "A valid bearer token or Benchmark session is required"},
+    503: {"description": "Benchmark runner unavailable"},
+})
+api.include_router(gallery_api.router)
 
 
 class CandidateIn(BaseModel):
@@ -69,42 +92,46 @@ class CancelIn(BaseModel):
     log_url: str | None = None
 
 
-@app.post("/api/loop/cancel", dependencies=[Depends(auth)])
+@api.post("/api/loop/cancel", tags=["Loops"])
 def cancel(body: CancelIn):
+    """Cancel a loop or one active candidate. For a candidate, supply its current log_url."""
     return call("cancel", **body.model_dump())
 
 
-@app.put("/api/projects/{name}/candidates/{cand}/stage", dependencies=[Depends(auth)])
+@api.put("/api/projects/{name}/candidates/{cand}/stage", tags=["Projects"])
 def set_stage(name: str, cand: str, body: StageIn):
     return call("settings", name=name, cand=cand, stage=body.stage)
 
 
-@app.post("/api/projects/{name}/candidates/{cand}/session/reset", dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/candidates/{cand}/session/reset", tags=["Projects"])
 def reset_session(name: str, cand: str):
+    """Delete the saved session of an idle candidate."""
     return call("settings", name=name, cand=cand, reset=True)
 
 
-@app.get("/health", dependencies=[Depends(auth)])
+@api.get("/health", tags=["Monitoring"], responses={200: {"model": api_docs.Health}})
 def health():
+    """Check runner health and find the log URL of each active candidate."""
     return call("health")
 
 
-@app.get("/api/logs", dependencies=[Depends(auth)])
+@api.get("/api/logs", tags=["Monitoring"], responses={200: {"model": api_docs.EventLog}})
 def latest_log(lines: int = 100):
     return call("log", lines=lines)
 
 
-@app.get("/api/logs/{cand}", dependencies=[Depends(auth)])
+@api.get("/api/logs/{cand}", tags=["Monitoring"], responses={200: {"model": api_docs.EventLog}})
 def run_log(cand: str, lines: int = 100):
+    """Read up to 200 events by candidate name or the log filename returned by health."""
     return call("log", cand=cand, lines=lines)
 
 
-@app.get("/api/projects", dependencies=[Depends(auth)])
+@api.get("/api/projects", tags=["Projects"], responses={200: {"model": list[api_docs.Project]}})
 def projects():
     return call("projects")
 
 
-@app.put("/api/projects/{name}/candidates/{cand}/stage-plan", dependencies=[Depends(auth)])
+@api.put("/api/projects/{name}/candidates/{cand}/stage-plan", tags=["Projects"])
 def set_stage_plan(name: str, cand: str, body: StagePlan):
     return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
 
@@ -114,13 +141,15 @@ class PromptEdit(BaseModel):
     expected: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-@app.get("/api/projects/{name}/prompt", dependencies=[Depends(auth)])
+@api.get("/api/projects/{name}/prompt", tags=["Projects"], responses={200: {"model": api_docs.ProjectPrompt}})
 def get_project_prompt(name: str):
+    """Read the prompt, variables and separate revisions for optimistic updates."""
     return call("projectPrompt", name=name)
 
 
-@app.put("/api/projects/{name}/prompt", dependencies=[Depends(auth)])
+@api.put("/api/projects/{name}/prompt", tags=["Projects"], responses={200: {"model": api_docs.ProjectPrompt}})
 def edit_project_prompt(name: str, body: PromptEdit):
+    """Supply the current prompt revision as expected to avoid overwriting concurrent edits."""
     return call("projectPrompt", name=name, **body.model_dump())
 
 
@@ -129,38 +158,39 @@ class ProjectVariables(BaseModel):
     expected: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-@app.put("/api/projects/{name}/prompt/variables", dependencies=[Depends(auth)])
+@api.put("/api/projects/{name}/prompt/variables", tags=["Projects"], responses={200: {"model": api_docs.ProjectPrompt}})
 def edit_project_variables(name: str, body: ProjectVariables):
+    """Supply env_revision as expected to update the project variables."""
     return call("projectPrompt", name=name, **body.model_dump())
 
 
-@app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
+@api.get("/api/projects/{name}/plot-options", tags=["Projects"])
 def plot_options(name: str):
     return call("plotOptions", name=name)
 
 
-@app.post("/api/projects/{name}/plots", status_code=201, dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/plots", tags=["Projects"], status_code=201)
 def create_plot(name: str, body: NewPlot):
     return call("createPlot", name=name, candidate=body.model_dump())
 
 
-@app.post("/api/projects/{name}/candidates", dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/candidates", tags=["Projects"])
 def add_candidate(name: str, cand: CandidateIn):
     return call("candidate", name=name, candidate=cand.model_dump())
 
 
-@app.put("/api/runtime", dependencies=[Depends(auth)])
+@api.put("/api/runtime", tags=["Loops"])
 def runtime(body: RuntimeIn):
     return call("runtime", maximum=body.max_containers, preview=body.preview, expected=body.expected,
                 additions=body.additions, loop_id=body.loop_id)
 
 
-@app.post("/api/projects/{name}/candidates/{cand}/run", dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/candidates/{cand}/run", tags=["Runs"])
 def run(name: str, cand: str, dry_run: bool = False):
     return call("run", name=name, cand=cand, dry_run=dry_run)
 
 
-@app.post("/api/projects/{name}/candidates/{cand}/publish", dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/candidates/{cand}/publish", tags=["Runs"])
 def publish(name: str, cand: str):
     return call("publish", name=name, cand=cand)
 
@@ -172,8 +202,9 @@ class ModeIn(BaseModel):
     remaining: bool = False
 
 
-@app.put("/api/loop/mode", dependencies=[Depends(auth)])
+@api.put("/api/loop/mode", tags=["Loops"])
 def change_loop_mode(body: ModeIn):
+    """Change how the loop continues after the current run."""
     state = call("loopStatus")
     if mode_handoff.supported(state):
         turns = body.runs if body.remaining else max(0, body.runs - 1)
@@ -190,8 +221,9 @@ class LoopIn(BaseModel):
     candidates: dict[str, list[str]] | None = None
 
 
-@app.get("/api/loop", dependencies=[Depends(auth)])
+@api.get("/api/loop", tags=["Loops"], responses={200: {"model": api_docs.LoopState}})
 def loop_status():
+    """Read progress, active candidates, recent results and live tool events."""
     state = call("loopStatus")
     if state.get("id"):
         try:
@@ -217,7 +249,7 @@ def loop_status():
     return mode_handoff.view(state)
 
 
-@app.post("/api/loop", status_code=202, dependencies=[Depends(auth)])
+@api.post("/api/loop", tags=["Loops"], status_code=202)
 def loop(body: LoopIn):
     """Loop package: each run iterates every project candidate once,
     podman run then commit+push on exit 0 (checkbox, default on)."""
@@ -231,18 +263,12 @@ def loop(body: LoopIn):
     return call("loop", **({"mode": body.mode} if body.mode != "loop" else {}), **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
 
 
-@app.post("/api/projects/{name}/render", dependencies=[Depends(auth)])
+@api.post("/api/projects/{name}/render", tags=["Runs"])
 def render(name: str):
     return call("render", name=name)
 
 
-def authed(request: Request) -> bool:
-    return bool(BEARER) and (
-        request.headers.get("authorization") == f"Bearer {BEARER}"
-        or request.cookies.get("orchestrator_bearer") == BEARER)
-
-
-@app.post("/login")
+@app.post("/login", include_in_schema=False)
 async def login(request: Request):
     body = await request.json()
     if not BEARER or body.get("bearer") != BEARER:
@@ -254,7 +280,7 @@ async def login(request: Request):
     return resp
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def index(request: Request):
     if not authed(request):
         return HTMLResponse((ROOT / "static" / "login.html").read_text(),
@@ -270,16 +296,20 @@ def index(request: Request):
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
-@app.get("/favicon.svg")
+@app.get("/favicon.svg", include_in_schema=False)
 def favicon():
     return FileResponse(ROOT / "static" / "favicon.svg", media_type="image/svg+xml")
 
 
-@app.post("/mcp", dependencies=[Depends(auth)])
+@api.post("/mcp", tags=["MCP"])
 def benchmark_mcp(message: dict, request: Request):
+    """Send a JSON-RPC request. Use tools/list to discover benchmark tools."""
     from urllib.parse import urlsplit
     from .control_mcp import dispatch
     origin = request.headers.get("origin")
     if origin and urlsplit(origin).netloc != request.headers.get("host"):
         raise HTTPException(403, "Invalid origin")
     return dispatch(message)
+
+
+app.include_router(api)

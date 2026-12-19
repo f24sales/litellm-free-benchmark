@@ -1,3 +1,4 @@
 fastapi
 uvicorn
 pydantic
+fastapi-offline==1.7.7

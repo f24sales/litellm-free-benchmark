@@ -1,0 +1,87 @@
+"""Public response contracts for the broker's JSON messages.
+
+Use these as OpenAPI response descriptions only. The runner can add fields
+independently of the web service, including optional live activity.
+"""
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class Message(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class RunningCandidate(Message):
+    candidate: str
+    container: str
+    started: datetime
+    duration_s: int
+    log_url: str
+
+
+class Health(Message):
+    status: str
+    running: list[RunningCandidate]
+    runtime: dict
+
+
+class EventLog(Message):
+    candidate: str | None
+    log: str | None
+    lines: list[str]
+
+
+class Candidate(Message):
+    name: str
+    plot: str
+    model: str
+    stage: int
+    data_available: bool
+
+
+class Project(Message):
+    name: str
+    has_prompt: bool
+    stages: list[int]
+    candidates: list[Candidate]
+
+
+class ProjectPrompt(Message):
+    text: str
+    revision: str
+    variables: dict[str, str]
+    env_revision: str
+
+
+class LoopState(Message):
+    status: str
+    id: str | None = None
+    phase: str | None = None
+    active_runs: list[dict] | None = None
+    recent: list[dict] | None = None
+
+
+class View(Message):
+    id: str
+    label: str
+
+
+class Gallery(Message):
+    name: str
+    cand: str
+    can_refresh: bool
+    views: list[View]
+    revision: str | None = None
+    finished: datetime | None = None
+    stage: str | None = None
+    model: str | None = None
+    kind: Literal["live", "preview", "export"] | None = None
+
+
+class PreviewStatus(Message):
+    status: Literal["current", "newer", "no_snapshot", "rendering"]
+    revision: str | None = None
+    error: str | None = None
+    message: str | None = None
