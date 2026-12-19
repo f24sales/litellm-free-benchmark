@@ -118,9 +118,10 @@ def render(key, project, candidate, config, source, stamp):
             shutil.copyfile(audit, snapshot, follow_symlinks=False)
             inputs[snapshot] = "/instructions/previous_audit.json"
         container = "gallery-" + job
+        # Map the rootless caller to the image builder. MCprep textures live in its private home.
         argv = [runner.PODMAN, "run", "--rm", "--pull=never", "--name", container,
                 "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--user=0:0", "--read-only", "--image-volume=ignore", "--cpus=1", "--memory=5g",
+                "--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--read-only", "--image-volume=ignore", "--cpus=1", "--memory=5g",
                 "--env", "HOME=/tmp", "--env", "LP_NUM_THREADS=2", "--workdir=/tmp"]
         for path, target in inputs.items():
             if path.resolve() != path or not path.is_file():
