@@ -89,14 +89,18 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
         return runner.public_project(runner.load_project(name))
 
 
-def project_prompt_settings(name, text=None, expected=None):
+def project_prompt_settings(name, text=None, expected=None, variables=None):
     runner.load_project(name)
     folder = runner.PROJECTS / name
     with runner._lock:
         if text is not None:
             project_prompt.save(folder, text, expected)
+        if variables is not None:
+            project_prompt.save_env(folder, variables, expected)
+        values = project_prompt.read_env(folder)
         current = project_prompt.read(folder)
-        return {"text": current, "revision": project_prompt.revision(current)}
+        return {"text": current, "revision": project_prompt.revision(current), "variables": values,
+                "env_revision": project_prompt.revision(project_prompt.env_text(values))}
 
 
 ACTIONS = {

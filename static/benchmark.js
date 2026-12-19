@@ -53,14 +53,39 @@ async function openProjectPrompt(project) {
   el("prompt-error").textContent = "";
   el("prompt-text").value = "";
   el("prompt-text").disabled = el("save-prompt").disabled = true;
+  el("prompt-vars").value = "";
+  el("prompt-vars").disabled = el("save-vars").disabled = true;
   promptDialog.showModal();
   try {
     const saved = await request(path);
     if (id !== promptRequest || !promptDialog.open) return;
     el("prompt-text").value = saved.text;
     el("prompt-text").disabled = el("save-prompt").disabled = false;
+    const vars = el("prompt-vars");
+    let stored = JSON.stringify(saved.variables, null, 2);
+    vars.value = stored;
+    vars.disabled = el("save-vars").disabled = false;
+    el("save-vars").onclick = async () => {
+      el("save-vars").disabled = true;
+      try {
+        const updated = await request(path + "/variables", "PUT",
+          {variables: JSON.parse(vars.value), expected: saved.env_revision});
+        if (id !== promptRequest) return;
+        saved.env_revision = updated.env_revision;
+        vars.value = stored = JSON.stringify(updated.variables, null, 2);
+        el("prompt-error").textContent = "Variables saved.";
+      } catch (error) {
+        if (id === promptRequest) el("prompt-error").textContent = error.message;
+      } finally {
+        if (id === promptRequest) el("save-vars").disabled = false;
+      }
+    };
     el("project-prompt-form").onsubmit = async event => {
       event.preventDefault();
+      if (vars.value !== stored) {
+        el("prompt-error").textContent = "Save your variable changes first.";
+        return;
+      }
       el("save-prompt").disabled = true;
       try {
         await request(path, "PUT", {text: el("prompt-text").value, expected: saved.revision});

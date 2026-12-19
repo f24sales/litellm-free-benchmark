@@ -121,6 +121,16 @@ def edit_project_prompt(name: str, body: PromptEdit):
     return call("projectPrompt", name=name, **body.model_dump())
 
 
+class ProjectVariables(BaseModel):
+    variables: dict[str, str] = Field(max_length=100)
+    expected: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@app.put("/api/projects/{name}/prompt/variables", dependencies=[Depends(auth)])
+def edit_project_variables(name: str, body: ProjectVariables):
+    return call("projectPrompt", name=name, **body.model_dump())
+
+
 @app.get("/api/projects/{name}/plot-options", dependencies=[Depends(auth)])
 def plot_options(name: str):
     return call("plotOptions", name=name)

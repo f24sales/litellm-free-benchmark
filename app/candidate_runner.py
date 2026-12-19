@@ -221,7 +221,7 @@ def prepare(root, project, candidate, *, scheme=False):
     if (instructions / "prompt.txt").exists():
         if not area.is_dir():
             raise HTTPException(409, "The project prompt requires candidate data.")
-        prompt = project_prompt.render(project_prompt.read(instructions), stage.name)
+        prompt = project_prompt.render(project_prompt.read(instructions), stage.name, project_prompt.read_env(instructions))
         for filename in ("infra.txt", "mcprep_skill.txt"):
             source = instructions / filename
             if source.is_symlink() or not source.is_file():

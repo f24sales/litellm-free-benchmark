@@ -70,4 +70,4 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #monitor-picker { display:grid; gap:.2rem; min-width:0; max-width:100%; margin-inline-start:auto; font-size:.85rem; }
 #monitor-select { width:100%; max-width:19rem; min-width:0; }
 
-#prompt-text { box-sizing: border-box; width: 100%; padding: .65rem; font: inherit; resize: vertical; }
+#prompt-text, #prompt-vars { box-sizing: border-box; width: 100%; padding: .65rem; font: inherit; resize: vertical; }

@@ -59,6 +59,13 @@ class CandidateSessionTests(unittest.TestCase):
             self.assertIn("/workspace/exports", plan[4][-1])
             for filename in ("infra.txt", "mcprep_skill.txt"):
                 self.assertIn(f"{guides / filename}:/instructions/{filename}:ro", plan[3])
+            variables = dict(runner.project_prompt.DEFAULT_ENV, EXPORT="$WORKSPACE/$OUTPUT", OUTPUT="artifacts")
+            env_revision = runner.project_prompt.revision(runner.project_prompt.env_text(runner.project_prompt.DEFAULT_ENV))
+            runner.project_prompt.save_env(guides, variables, env_revision)
+            self.assertIn("/workspace/artifacts", runner.prepare(root, project, c)[4][-1])
+            for bad in ("$MISSING", "$EXPORT"):
+                with self.assertRaises(runner.HTTPException):
+                    runner.project_prompt.render(template, "stage1.txt", dict(variables, OUTPUT=bad))
             revision = runner.project_prompt.revision(template)
             runner.project_prompt.save(guides, template + " Updated.", revision)
             self.assertTrue(runner.prepare(root, project, c)[4][-1].endswith("Updated."))
