@@ -124,8 +124,15 @@ def health():
 
 
 @api.get("/api/logs", tags=["Monitoring"], responses={200: {"model": api_docs.EventLog}})
-def latest_log(lines: int = 100):
-    return call("log", lines=lines)
+def latest_log(lines: int = 100, history: bool = False):
+    """Set history=true to include all retained runs, newest first, with individual log URLs."""
+    result = call("log", lines=lines)
+    if history:
+        try:
+            result["runs"] = json.loads(Path("/run/benchmark-live/runs.json").read_bytes())
+        except (OSError, ValueError):
+            raise HTTPException(503, "Run history unavailable") from None
+    return result
 
 
 @api.get("/api/logs/{cand}", tags=["Monitoring"], responses={200: {"model": api_docs.EventLog}})

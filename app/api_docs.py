@@ -27,10 +27,21 @@ class Health(Message):
     runtime: dict
 
 
+class RunRecord(Message):
+    candidate: str
+    started: datetime
+    stage: str
+    log_url: str
+    status: Literal["running", "finished", "failed", "incomplete"]
+    finished: datetime | None = None
+    exit_code: int | None = None
+
+
 class EventLog(Message):
     candidate: str | None
     log: str | None
     lines: list[str]
+    runs: list[RunRecord] | None = None
 
 
 class Candidate(Message):

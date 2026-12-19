@@ -8,6 +8,8 @@ import re
 import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from .run_history import RunHistory
+
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "data/last-loop.json"
 SNAPSHOT = Path("/run/benchmark-live/activity.json")
@@ -245,6 +247,7 @@ def vibe_journal(state, started):
 
 
 def main():
+    archive = RunHistory(STATE.parent, SNAPSHOT.with_name("runs.json"))
     readers = {}
     published = None
     history = {}
@@ -253,6 +256,10 @@ def main():
         try:
             journal = STATE.with_name("rollover-loop.json")
             state = json.loads((journal if journal.exists() else STATE).read_bytes())
+            try:
+                archive.publish(state)
+            except (OSError, ValueError):
+                pass
             if state.get("id") != loop_id:
                 loop_id = state.get("id")
                 history.clear()

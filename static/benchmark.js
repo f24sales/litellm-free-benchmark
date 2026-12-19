@@ -538,7 +538,7 @@ el("cancel-loop").onclick = async () => {
   } catch (error) { el("network").textContent = error.message; }
 };
 
-let monitoredStart = NaN;
+let monitoredStart = NaN, monitoredEnd = null;
 function candidateStart(run) {
   const prepared = Date.parse(run.step_started);
   // A run adopted during a rolling upgrade can have an earlier launch log.
@@ -556,7 +556,7 @@ function elapsed(start, end){
 }
 function updateTimers() {
   const end = state.finished ? Date.parse(state.finished) : Date.now();
-  el("elapsed").textContent = elapsed(monitoredStart, end);
+  el("elapsed").textContent = elapsed(monitoredStart, monitoredEnd ?? end);
   const duration = elapsed(Date.parse(state.started), end);
   const total = el("loop-elapsed");
   total.hidden = state.status !== "running" || !duration;
@@ -667,50 +667,85 @@ function renderLive(s) {
   el("live-list").replaceChildren(...rows);
 }
 
-let monitored = "", runListSignature = "";
-function chooseMonitor(key) {
-  monitored = key;
-  render(state);
+let monitored = "", runListSignature = "", runHistory = [], historyDue = 0, pastKey = "";
+const outcomes = {finished:"✅ Finished", failed:"❌ Failed", incomplete:"⚪ Incomplete", running:"🔵 Running"};
+function runTime(item) {
+  const ms = item.status === "running" ? candidateStart(item) : Date.parse(item.started);
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0,19).replace("T"," ") + " UTC" : "";
 }
-el("monitor-select").onchange = event => chooseMonitor(event.target.value);
+el("monitor-select").onchange = event => {
+  monitored = event.target.value;
+  render(state);
+};
 function monitor(loop) {
-  const jobs = loop.active_runs || [];
-  const key = job => loop.id + ":" + job.slot;
-  const job = jobs.find(job => key(job) === monitored) || jobs[0];
-  el("monitor-picker").hidden = jobs.length < 2;
-  const signature = JSON.stringify(jobs.map(j => [key(j), j.project, j.candidate, j.round]));
+  const key = job => job.log_url || loop.id + ":" + job.slot;
+  const active = loop.active_runs || [];
+  const records = new Map(runHistory.map(item => [item.log_url, item]));
+  const jobs = active.map(job => ({...records.get(job.log_url), ...job, status:"running"}));
+  for (const job of jobs) records.delete(job.log_url);
+  for (const job of loop.failed_runs || []) {
+    if (job.log_url) records.set(job.log_url, {...records.get(job.log_url), ...job, status:"failed"});
+  }
+  jobs.push(...[...records.values()].filter(item => item.status !== "running"));
+  const picker = el("monitor-select");
+  el("monitor-picker").hidden = !jobs.length;
+  const signature = JSON.stringify(jobs.map(j => [key(j), j.status, j.round, j.started]));
   if (signature !== runListSignature) {
     runListSignature = signature;
-    const options = jobs.map(item => new Option(
-      item.project + " / " + item.candidate + " · Round " + item.round, key(item)));
-    el("monitor-select").replaceChildren(...options);
+    picker.replaceChildren(...jobs.map(item => {
+      const label = [outcomes[item.status], item.candidate, runTime(item),
+                     item.round && "Round " + item.round, item.model].filter(Boolean).join(" · ");
+      const option = new Option(label, key(item));
+      option.dataset.result = item.status;
+      return option;
+    }));
   }
+  const job = jobs.find(job => key(job) === monitored) || jobs[0];
   if (!job) return loop;
   monitored = key(job);
-  el("monitor-select").value = monitored;
-  return {...loop, live_events:[], ...job};
+  picker.value = monitored;
+  picker.dataset.result = job.status;
+  return job.status === "running" ? {...loop, live_events:[], ...job} : {...job, archived:true};
+}
+
+function showPastRun(job) {
+  const key = job.archived ? job.log_url + ":" + job.status : "";
+  el("past-run").hidden = !key;
+  if (pastKey === key) return;
+  pastKey = key;
+  if (!key) return;
+  const files = el("past-files");
+  files.hidden = !job.output;
+  if (job.output) files.href = "https://github.com/f24sales/litellm-free-benchmark-private/tree/main/" +
+    job.output.split("/").map(encodeURIComponent).join("/");
+  const events = el("past-events");
+  events.textContent = "Loading run events…";
+  request(job.log_url).then(data => {
+    if (key === pastKey) events.textContent = data.lines.join("\n") || "No events recorded.";
+  }).catch(error => { if (key === pastKey) events.textContent = error.message; });
 }
 
 function render(loop) {
-  const failed = loop.status === "failed" && loop.failed_runs?.at(-1);
-  const s = failed ? {...loop, ...failed, phase:loop.phase} : monitor(loop);
-  if (failed) el("monitor-picker").hidden = true;
-  monitoredStart = s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
+  if (loop.id !== state.id) monitored = "";
+  const s = monitor(loop);
+  monitoredStart = s.archived ? Date.parse(s.started) : s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
+  monitoredEnd = s.archived ? Date.parse(s.finished) : null;
+  showPastRun(s);
   markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
   renderLive(s);
-  renderActions(s);
-  if (s.status === "running" && s.mode) {
-    if (s.id !== state.id || state.status !== "running")
-      el("rounds").value = Math.max(1, Math.min(100, (s.total || 0) - (s.position || 0)));
-    selectedMode = s.mode;
+  renderActions(s.archived ? {} : s);
+  if (loop.status === "running" && loop.mode) {
+    if (loop.id !== state.id || state.status !== "running")
+      el("rounds").value = Math.max(1, Math.min(100, (loop.total || 0) - (loop.position || 0)));
+    selectedMode = loop.mode;
   }
-  state=loop; syncLoopSelection(loop); capacityControls(); const running=s.status==="running", idle=s.status==="idle";
+  state=loop; syncLoopSelection(loop); capacityControls(); const running=loop.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
-  el("cancel-loop").disabled = s.cancelling === "loop";
+  el("cancel-loop").disabled = loop.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
   const agentFinished = running && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
@@ -718,14 +753,22 @@ function render(loop) {
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
   el("phase").className=(s.status==="succeeded" || (agentFinished && !s.cancelling))?"success":(["failed","interrupted"].includes(s.status)?"error":"");
   el("step").textContent=s.candidate?["Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
-  const bar=el("progress"); bar.hidden=!s.total; bar.max=s.total||1; bar.value=s.completed||0;
-  el("count").textContent=s.mode === "infinite" ? s.completed+" candidate runs complete" : s.total?s.completed+" / "+s.total+" candidate runs complete":"";
-  if (running && s.mode) {
-    const remaining = s.mode === "infinite" ? "∞" : Math.max(0, s.total - (s.position || 0));
-    el("count").textContent = s.completed + " completed · " + remaining + " remaining after this run";
+  if (s.archived) {
+    el("phase").textContent = outcomes[s.status];
+    el("phase").className = s.status === "finished" ? "success" : s.status === "failed" ? "error" : "";
+    el("step").textContent = [s.project, s.candidate, s.stage, s.model, runTime(s)].filter(Boolean).join(" · ");
+  } else if (s.render_view) {
+    el("phase").textContent = "Rendering · " + s.render_view;
+  }
+  const bar=el("progress"); bar.hidden=!loop.total; bar.max=loop.total||1; bar.value=loop.completed||0;
+  el("count").textContent=loop.total ? loop.completed+" / "+loop.total+" candidate runs complete" : "";
+  if (running && loop.mode) {
+    const remaining = loop.mode === "infinite" ? "∞" : Math.max(0, loop.total - (loop.position || 0));
+    el("count").textContent = loop.completed + " completed · " + remaining + " remaining after this run";
   }
   updateTimers();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
+  if (s.archived) el("detail").textContent = s.detail || "";
   if (s.status === "failed" && s.failed_runs?.length) {
     el("detail").textContent = s.failed_runs.map(job => {
       const agent = job.platform === "vibe" ? "Vibe" : "Pi";
@@ -758,6 +801,13 @@ async function poll(){
   const rev=revision;
   try {
     const status = await request("/api/loop");
+    if (Date.now() >= historyDue || status.id !== state.id || status.status !== state.status ||
+        status.active_runs?.length !== state.active_runs?.length || status.completed !== state.completed) {
+      try {
+        runHistory = (await request("/api/logs?history=true&lines=1")).runs || [];
+        historyDue = Date.now() + (status.status === "running" ? 6000 : 30000);
+      } catch { historyDue = Date.now() + 4000; }
+    }
     if (status.status === "running" && status.completed !== state.completed)
       document.dispatchEvent(new Event("gallery:refresh"));
     if (state.status === "running" && status.status !== "running" ||
