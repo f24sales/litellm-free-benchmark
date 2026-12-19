@@ -16,11 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
+from .run_map import direct_jobs
 from . import api_docs, mode_handoff, gallery_api
 from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
 BEARER = os.environ.get("ORCHESTRATOR_BEARER", "")
+ACTIVITY = Path("/run/benchmark-live/activity.json")
 @asynccontextmanager
 async def lifespan(app):
     stop = threading.Event()
@@ -96,13 +98,13 @@ class StageIn(BaseModel):
 
 class CancelIn(BaseModel):
     loop_id: str
-    scope: Literal["loop", "candidate"]
+    scope: Literal["loop", "candidate", "direct"]
     log_url: str | None = None
 
 
 @api.post("/api/loop/cancel", tags=["Loops"])
 def cancel(body: CancelIn):
-    """Cancel a loop or one active candidate. For a candidate, supply its current log_url."""
+    """Cancel a loop or candidate by ID. For a standalone job use scope and loop_id "direct" and its exact log_url."""
     return call("cancel", **body.model_dump())
 
 
@@ -236,32 +238,45 @@ class LoopIn(BaseModel):
     candidates: dict[str, list[str]] | None = None
 
 
-@api.get("/api/loop", tags=["Loops"], responses={200: {"model": api_docs.LoopState}})
-def loop_status():
-    """Read progress, active candidates, recent results and live tool events."""
-    state = call("loopStatus")
-    if state.get("id"):
-        try:
-            snapshot = json.loads(Path("/run/benchmark-live/activity.json").read_bytes())
-            if snapshot.get("loop") == state["id"]:
-                logs = snapshot.get("logs", {})
-                for result in state.get("recent", []):
-                    parts = Path(result["path"]).parts
-                    if len(parts) >= 2:
-                        key = f"{parts[1]}/{result['candidate']}/{result['round']}"
-                        result["events"] = snapshot.get("history", {}).get(key, [])
-                for job in [state, *state.get("active_runs", [])]:
-                    url = job.get("log_url")
-                    waiting = snapshot.get("waiting", {}).get(url)
-                    if waiting and job.get("phase") == "Collecting output":
-                        job["collection_progress"] = f"Waiting for {waiting} to finish before saving to the private repository."
-                    if url in logs:
-                        job["live_events"] = logs[url]
-                    elif url and url == snapshot.get("log"):
-                        job["live_events"] = snapshot.get("events", [])
-        except (OSError, ValueError):
-            pass
-    return mode_handoff.view(state)
+@api.get("/api/loop", tags=["Loops"], responses={200: {"model": api_docs.LoopState | api_docs.BenchmarkMap}})
+def loop_status(map: bool = False):
+    """Use ?map=true for live setup, all running candidates and their controlling loop."""
+    health = call("health")
+    state = mode_handoff.view(call("loopStatus"))
+    active = state.get("active_runs", []) if state["status"] == "running" else []
+    try:
+        snapshot = json.loads(ACTIVITY.read_bytes())
+    except (OSError, ValueError):
+        snapshot = {}
+    standalone = list(direct_jobs(health, active, snapshot.get("direct", {})))
+    launches = {item["log_url"]: item for item in health["running"]}
+    for job in active:
+        launched = launches.get(job.get("log_url"), {})
+        for key in ("started", "duration_s", "container", "thinking"):
+            if key in launched:
+                job[key] = launched[key]
+    if snapshot.get("loop") == state.get("id"):
+        for result in state.get("recent", []):
+            parts = Path(result["path"]).parts
+            if len(parts) >= 2:
+                key = f"{parts[1]}/{result['candidate']}/{result['round']}"
+                result["events"] = snapshot.get("history", {}).get(key, [])
+    for job in [state, *active, *standalone]:
+        url = job.get("log_url")
+        if not url:
+            continue
+        waiting = snapshot.get("waiting", {}).get(url)
+        if waiting and job.get("phase") == "Collecting output":
+            job["collection_progress"] = f"Waiting for {waiting} to finish before saving to the private repository."
+        if url in snapshot.get("views", {}):
+            job["render_view"] = snapshot["views"][url]
+        job["live_events"] = snapshot.get("logs", {}).get(url, [])
+    if not map:
+        return dict(state, direct_runs=standalone)
+    runs = [dict(job, status="running", direct=False) for job in active] + standalone
+    return {"status": "running" if runs or state["status"] == "running" else "idle",
+            "setup": {"projects": call("projects"), "runtime": health["runtime"]},
+            "runs": runs, "loop": state}
 
 
 @api.post("/api/loop", tags=["Loops"], status_code=202)

@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, stage_files
 from .candidate_job import pi_command
+from .run_map import launch_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("ORCHESTRATOR_DATA", ROOT / "data"))
@@ -120,7 +121,7 @@ def health():
     now = datetime.now(timezone.utc)
     with _lock:
         entries = list(_running.items())
-    running = [{"candidate": k, "container": v["container"],
+    running = [{**v.get("settings", {}), "candidate": k, "container": v["container"],
                 "started": v["started"].isoformat(),
                 "duration_s": int((now - v["started"]).total_seconds()),
                 "log": Path(v["log"]).name, "log_url": "/api/logs/" + Path(v["log"]).name}
@@ -257,11 +258,11 @@ def configure_candidate(name, cand, stage=None, reset=False):
     return public_project(load_project(name))
 
 
-def stop_candidate(cand, log):
+def stop_candidate(cand, log, *, direct=False):
     import time
     with _lock:
         run = _running.get(cand)
-        if not run or Path(run["log"]).name != log:
+        if not run or Path(run["log"]).name != log or bool(run.get("direct")) != direct:
             raise HTTPException(409, "Candidate run has changed")
         if run["proc"].poll() is not None:
             return
@@ -300,11 +301,11 @@ def launch_disposable(plan, logfile):
 
 
 def run_candidate(name: str, cand: str, dry_run: bool = False):
-    response, _ = start_candidate(name, cand, dry_run)
+    response, _ = start_candidate(name, cand, dry_run, direct=True)
     return response
 
 
-def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None):
+def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False):
     safe_id(cand)
     proj = project_snapshot if project_snapshot is not None else load_project(name)
     c = next((x for x in proj["candidates"] if x["name"] == cand), None)
@@ -331,6 +332,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
             initialize_session(ROOT, proj, c, PODMAN)
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
+        if logpath.exists() or logpath.with_suffix(".event").exists():
+            raise HTTPException(409, "Wait one second before restarting this candidate")
         with open(logpath, "ab") as logfile:
             if remove:
                 proc = launch_disposable(plan, logfile)
@@ -343,9 +346,11 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
                           "project": name, "stage": c.get("stage"),
+                          "direct": direct,
+                          "settings": dict(launch_settings(name, c, stage.stem[5:]), can_cancel_direct=direct),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "log": logpath.name}, proc
+    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
 
 
 def publish(name: str, cand: str):

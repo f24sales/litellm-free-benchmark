@@ -8,7 +8,9 @@ import re
 import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from .run_history import RunHistory
+from .run_history import RunHistory, render_step
+from .rpc import exchange
+from .run_map import direct_jobs, recover_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "data/last-loop.json"
@@ -246,18 +248,39 @@ def vibe_journal(state, started):
     return matches[0] if len(matches) == 1 else None
 
 
+def observed_jobs(state, previous):
+    active = state.get("active_runs", [state]) if state["status"] == "running" else []
+    health = exchange("health", {}, 3).get("result")
+    if health is None:
+        raise OSError("Runner unavailable")
+    direct = {}
+    for job in direct_jobs(health, active, previous):
+        url = job["log_url"]
+        if not job.get("platform"):
+            try:
+                job.update(recover_settings(job, STATE.parent, exchange("projects", {}, 5)["result"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            job["phase"] = {"pi": "Running Pi", "vibe": "Running Vibe"}.get(job.get("platform"), "Running")
+        direct[url] = job
+    return active + list(direct.values()), direct
+
+
 def main():
     archive = RunHistory(STATE.parent, SNAPSHOT.with_name("runs.json"))
     readers = {}
     published = None
     history = {}
     loop_id = None
+    direct = {}
     while True:
         try:
             journal = STATE.with_name("rollover-loop.json")
-            state = json.loads((journal if journal.exists() else STATE).read_bytes())
+            source = journal if journal.exists() else STATE
+            state = json.loads(source.read_bytes()) if source.exists() else {"status": "idle"}
+            jobs, direct = observed_jobs(state, direct)
             try:
-                archive.publish(state)
+                archive.publish(dict(state, active_runs=jobs))
             except (OSError, ValueError):
                 pass
             if state.get("id") != loop_id:
@@ -267,14 +290,18 @@ def main():
             outgoing = json.loads(STATE.read_bytes()) if journal.exists() else {}
             logs = {}
             current = {}
-            for job in state.get("active_runs", [state]):
+            views = {}
+            for job in jobs:
                 log = job.get("log_url")
-                if state["status"] != "running" or job.get("phase") not in ("Running Pi", "Running Vibe", "Collecting output", "Publishing to GitHub") or not log:
+                if job.get("phase") not in ("Running Pi", "Running Vibe", "Collecting output", "Publishing to GitHub") or not log:
                     continue
                 if (job["phase"] == "Collecting output" and outgoing.get("id") == state["id"]
                         and outgoing.get("status") == "running" and job.get("slot", 1) != 1):
                     waiting[log] = outgoing["candidate"]
-                key = (state["id"], log)
+                view = render_step(STATE.parent / "logs" / Path(log).name)
+                if view:
+                    views[log] = view
+                key = log
                 stamp = log.rsplit("-", 1)[-1]
                 started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
                 if key in readers:
@@ -306,7 +333,8 @@ def main():
                     keep.add(f"{parts[1]}/{result['candidate']}/{result['round']}")
             history = {key: events for key, events in history.items() if key in keep}
             readers = current
-            payload = dict(loop=state["id"], logs=logs, waiting=waiting, history=history) if logs or history else {}
+            payload = dict(loop=state.get("id"), logs=logs, waiting=waiting, history=history,
+                           direct=direct, views=views)
             if payload != published:
                 temp = SNAPSHOT.with_suffix(".tmp")
                 temp.write_text(json.dumps(payload))

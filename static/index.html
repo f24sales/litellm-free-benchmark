@@ -27,6 +27,7 @@
 <section class="panel status"><div class="status-heading"><h2>Run status</h2>
 <label id="monitor-picker" hidden>Monitor run<select id="monitor-select"></select></label></div><div class="statusline" role="status"><strong id="phase">Connecting…</strong></div>
 <p id="step"></p>
+<button type="button" class="secondary" id="cancel-direct" hidden>Cancel this run</button>
 <section id="past-run" hidden><h3>Run events</h3><pre id="past-events"></pre><a id="past-files" hidden target="_blank" rel="noopener">View saved files ↗</a></section><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><details id="activity-history"><summary>Recent steps</summary><ol id="live-list"></ol></details></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
 <p id="detail" role="status"></p><p id="network" role="alert"></p><details id="current-run" hidden><summary id="current-run-title">Current run</summary>

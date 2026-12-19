@@ -64,3 +64,21 @@ venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8790
 ```
 
 systemd unit in `systemd/`.
+
+### Live benchmark map
+
+Use authenticated `GET /api/loop?map=true` or MCP `benchmark_map`. The dashboard
+reads this same view. `setup.projects` contains the next launch settings,
+`setup.runtime` the configured capacity, `runs` the live candidates, and
+`loop` the scheduler state. A standalone run can be active while the last
+loop is finished. Match launches by `log_url`. Activity is sanitized and
+sampled every two seconds. A direct launch has no loop or automatic Git step.
+
+Use the existing stage and stage-plan endpoints (MCP `set_stage`,
+`set_stage_plan`) for future launches. For active loops use `change_mode`,
+`set_runtime` (preview first, then supply the result as `expected`), or
+`cancel`. The same operations are available through the dashboard and HTTP.
+To cancel a standalone job with `can_cancel_direct: true`, pass `scope` and
+`loop_id` both set to `direct` plus the current `log_url` to `cancel` or
+`POST /api/loop/cancel`. Previous runner versions support observation only
+for already launched standalone jobs.

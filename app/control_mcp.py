@@ -5,6 +5,9 @@ import json
 from fastapi import HTTPException
 from fastapi.responses import Response
 
+from pydantic import ValidationError
+
+from . import main
 from .rpc import call
 
 
@@ -22,14 +25,58 @@ TOOLS = [
     tool("list_renderings", "List latest complete galleries, with view IDs and revisions. Filter by project name or candidate.", TARGET, []),
     tool("get_rendering", "View one PNG from list_renderings. Pass its revision to keep a set consistent.",
          {**TARGET, "view": TEXT, "revision": TEXT}, ["name", "cand", "view"]),
-    tool("loop_status", "Read the current loop, candidate and log URL.", {}, []),
+    tool("benchmark_map", "Read setup, active standalone and loop runs, live events and current queue.", {}, []),
+    tool("loop_status", "Read the current loop, live events and direct_runs.", {}, []),
+    tool("run_candidate", "Start one standalone job. Set dry_run to validate only.",
+         {**TARGET, "dry_run": {"type": "boolean"}}, ["name", "cand"]),
     tool("projects", "List candidates, available stages and session volumes.", {}, []),
-    tool("cancel", "Stop the named loop or its current candidate. For a candidate pass its current log_url.",
-         {"loop_id": TEXT, "scope": {"enum": ["candidate", "loop"]}, "log_url": TEXT}, ["scope", "loop_id"]),
-    tool("set_stage", "Release an available stage for an idle candidate.",
+    tool("cancel", "Stop a loop or candidate by ID. For a direct job use scope and loop_id direct and its exact log_url.",
+         {"loop_id": TEXT, "scope": {"enum": ["candidate", "loop", "direct"]}, "log_url": TEXT}, ["scope", "loop_id"]),
+    tool("set_stage", "Set the stage for the next launch of a candidate.",
          {**TARGET, "stage": {"type": "integer", "minimum": 0}}, ["name", "cand", "stage"]),
     tool("reset_session", "Delete the saved Pi session for one idle candidate.", TARGET, ["name", "cand"]),
 ]
+
+
+# Reuse the same input schemas and validated operations as the HTTP routes.
+CONTROLS = {
+    "start_loop": (main.LoopIn, main.loop, "Start a loop for selected projects and candidates."),
+    "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation after the current turn by loop ID."),
+    "set_runtime": (main.RuntimeIn, main.runtime, "Preview parallelism or queue changes, then pass the preview as expected to apply."),
+    "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Save the full candidate plan for future launches."),
+}
+for operation, (model, _, description) in CONTROLS.items():
+    schema = model.model_json_schema()
+    schema["additionalProperties"] = False
+    if operation == "set_stage_plan":
+        schema["properties"].update(TARGET)
+        schema["required"].extend(TARGET)
+    TOOLS.append(dict(name=operation, description=description, inputSchema=schema))
+
+
+def invoke(name, args):
+    if name in CONTROLS:
+        model, handler, _ = CONTROLS[name]
+        inputs = args.copy()
+        target = {}
+        if name == "set_stage_plan":
+            target = {key: inputs.pop(key) for key in TARGET}
+            if not all(isinstance(value, str) for value in target.values()):
+                raise ValueError("Invalid target")
+        return handler(**target, body=model.model_validate(inputs))
+    for key, value in args.items():
+        expected = {"stage": int, "dry_run": bool}.get(key, str)
+        if type(value) is not expected:
+            raise ValueError("Invalid parameter type")
+    if name in ("benchmark_map", "loop_status"):
+        return main.loop_status(map=name == "benchmark_map")
+    if name == "run_candidate":
+        return main.run(**args)
+    if name == "cancel":
+        return main.cancel(main.CancelIn(**args))
+    if name in ("set_stage", "reset_session"):
+        return call("settings", **args, **({"reset": True} if name == "reset_session" else {}))
+    return call(name, **args)
 
 
 def dispatch(message):
@@ -57,17 +104,17 @@ def dispatch(message):
         args = params.get("arguments", {})
         spec = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
         if (spec is None or not isinstance(args, dict) or set(args) - spec["properties"].keys()
-                or not set(spec["required"]).issubset(args)
-                or any(type(v) is not (int if k == "stage" else str) for k, v in args.items())):
+                or not set(spec.get("required", [])).issubset(args)):
             return {**reply, "error": {"code": -32602, "message": "Unknown tool or invalid arguments"}}
-        action = {"loop_status": "loopStatus", "set_stage": "settings", "reset_session": "settings"}.get(name, name)
         try:
-            value = call(action, **args, **({"reset": True} if name == "reset_session" else {}))
+            value = invoke(name, args)
             if name == "get_rendering":
                 result = {"content": [{"type": "image", "mimeType": "image/png",
                                        "data": base64.b64encode(value).decode("ascii")}]}
             else:
                 result = {"content": [{"type": "text", "text": json.dumps(value)}]}
+        except (ValidationError, ValueError):
+            return {**reply, "error": {"code": -32602, "message": "Invalid arguments"}}
         except HTTPException as error:
             result = {"isError": True, "content": [{"type": "text", "text": str(error.detail)}]}
     else:

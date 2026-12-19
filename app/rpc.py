@@ -3,17 +3,17 @@ import json
 import os
 import socket
 
-from fastapi import HTTPException
 
 SOCKET = os.environ.get("BENCHMARK_RUNNER_SOCKET", "/run/litellm-free-benchmark-runner.sock")
 MAX_MESSAGE = 1024 * 1024
 MAX_IMAGE = 24 * 1024 * 1024
 
 
-def call(action, **params):
+def exchange(action, params, timeout):
+    """The observer uses this transport without importing the web stack."""
     try:
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(240)
+            sock.settimeout(timeout)
             sock.connect(SOCKET)
             sock.sendall(json.dumps({"action": action, "params": params}).encode() + b"\n")
             with sock.makefile("rb") as stream:
@@ -28,8 +28,17 @@ def call(action, **params):
                     data = stream.read(size)
                     if len(data) != size:
                         raise ValueError("Incomplete image")
-                    return data
+                    return {"result": data}
+        return response
     except (OSError, ValueError):
+        return {"status": 503, "error": "Benchmark runner unavailable"}
+
+
+def call(action, **params):
+    from fastapi import HTTPException
+
+    response = exchange(action, params, 240)
+    if not isinstance(response, dict):
         raise HTTPException(503, "Benchmark runner unavailable") from None
     if "error" in response:
         raise HTTPException(response["status"], response["error"])

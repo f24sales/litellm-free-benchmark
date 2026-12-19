@@ -33,9 +33,12 @@ function remember() {
     localStorage.setItem(failureKey, JSON.stringify([...dismissed]));
   } catch {}
 }
+function isDirect(project, candidate, loop = state) {
+  return loop.direct_runs?.some(job => job.candidate === candidate && (!job.project || job.project === project));
+}
 function selection() {
   const entries = projects.map(p => [p.name, p.candidates.map(c => c.name)
-    .filter(c => !excluded.has(plotKey(p.name, c)))]);
+    .filter(c => !excluded.has(plotKey(p.name, c)) && !isDirect(p.name,c.name))]);
   return Object.fromEntries(entries.filter(([, names]) => names.length));
 }
 async function request(path, method = "GET", data) {
@@ -204,7 +207,7 @@ form.onsubmit = async event => {
 const planDialog = el("stage-plan");
 el("close-plan").onclick = () => planDialog.close();
 function markStageRuns(loop) {
-  const job = loop.active_runs?.find(item => item.project === planDialog.dataset.project && item.candidate === planDialog.dataset.candidate);
+  const job = [...(loop.active_runs || []), ...(loop.direct_runs || [])].find(item => item.project === planDialog.dataset.project && item.candidate === planDialog.dataset.candidate);
   const status = job ? {...loop, ...job} : loop;
   if (!planDialog.open) return;
   const executing = status.status === "running" && ["Running Pi", "Running Vibe"].includes(status.phase)
@@ -340,7 +343,7 @@ async function openStagePlan(project, candidate) {
     };
     stepper();
     save.disabled = false;
-    if (state.status === "running") error.textContent = "Changes apply when this candidate next starts.";
+    if (state.status === "running" || isDirect(project.name, candidate.name)) error.textContent = "Changes apply when this candidate next starts.";
     el("stage-plan-form").onsubmit = async event => {
       event.preventDefault();
       save.disabled = true;
@@ -367,6 +370,7 @@ function stageSelect(project,candidate) {
     try {
       await request("/api/projects/"+encodeURIComponent(project.name)+"/candidates/"+encodeURIComponent(candidate.name)+"/stage","PUT",{stage:Number(select.value)});
       candidate.stage = Number(select.value);
+      await loadProjects();
     } catch (error) {
       select.value = String(candidate.stage);
       el("selection-error").textContent = error.message;
@@ -409,15 +413,17 @@ function syncLoopSelection(loop) {
         remember();
       }
     }
-    input.checked = running ? enrolled.has(key) || waiting.has(key) : !excluded.has(key);
-    input.disabled = running && enrolled.has(key);
+    const direct = isDirect(input.dataset.project, input.value, loop);
+    input.checked = direct || (running ? enrolled.has(key) || waiting.has(key) : !excluded.has(key));
+    input.disabled = direct || (running && enrolled.has(key));
+    input.closest(".plot-label").querySelector(".direct-note").hidden = !direct;
     input.closest(".plot-label").querySelector(".paused-note").hidden = !failure || input.checked;
   }
   for (const card of document.querySelectorAll(".project-card")) card.refreshCount();
 }
 
-async function loadProjects() {
-  projects = await request("/api/projects");
+async function loadProjects(latest) {
+  projects = latest || await request("/api/projects");
   if (Array.isArray(legacyProjects)) {
     for (const p of projects) if (!legacyProjects.includes(p.name)) {
       for (const c of p.candidates) excluded.add(plotKey(p.name,c.name));
@@ -472,7 +478,7 @@ async function loadProjects() {
       const name = document.createElement("b"), model = document.createElement("small");
       row.className = "plot-row"; label.className = "plot-label";
       input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
-      name.textContent = c.name; model.textContent = c.model; text.append(name,model);
+      name.textContent = c.name; model.textContent = c.stage_model?.[c.stage] || c.model; text.append(name,model);
       const dataStatus = document.createElement("small");
       dataStatus.className = "data-status" + (c.data_available ? " present" : "");
       dataStatus.textContent = c.data_available ? "/data available" : "/data missing";
@@ -480,7 +486,11 @@ async function loadProjects() {
       paused.className = "paused-note";
       paused.hidden = true;
       paused.textContent = "Stopped · Select to retry";
-      text.append(dataStatus, paused);
+      const direct = document.createElement("small");
+      direct.className = "direct-note";
+      direct.textContent = "Running separately · API";
+      direct.hidden = true;
+      text.append(dataStatus, paused, direct);
       children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); capacityControls(); plan(); };
       label.append(input,text); row.append(label);
       if (p.stages?.length) row.append(stageSelect(p,c));
@@ -564,7 +574,16 @@ el("cancel-loop").onclick = async () => {
   } catch (error) { el("network").textContent = error.message; }
 };
 
-let monitoredStart = NaN, monitoredEnd = null;
+let monitoredStart = NaN, monitoredEnd = null, monitoredDirect = false;
+el("cancel-direct").onclick = async () => {
+  const job = state.direct_runs?.find(item => item.log_url === monitored);
+  if (!job?.can_cancel_direct || !await confirmAction("Cancel this run?",
+      "Stop " + job.candidate + " only. Other candidates will keep running.", "Cancel run", "Keep running")) return;
+  if (!state.direct_runs?.some(item => item.log_url === job.log_url)) return;
+  try {
+    await request("/api/loop/cancel","POST",{scope:"direct",loop_id:"direct",log_url:job.log_url});
+  } catch (error) { el("selection-error").textContent = error.message; }
+};
 function candidateStart(run) {
   const prepared = Date.parse(run.step_started);
   // A run adopted during a rolling upgrade can have an earlier launch log.
@@ -582,7 +601,7 @@ function elapsed(start, end){
 }
 function updateTimers() {
   const end = state.finished ? Date.parse(state.finished) : Date.now();
-  el("elapsed").textContent = elapsed(monitoredStart, monitoredEnd ?? end);
+  el("elapsed").textContent = elapsed(monitoredStart, monitoredDirect ? Date.now() : monitoredEnd ?? end);
   const duration = elapsed(Date.parse(state.started), end);
   const total = el("loop-elapsed");
   total.hidden = state.status !== "running" || !duration;
@@ -605,13 +624,14 @@ function renderActions(s) {
   if (panel.hidden) return;
   eventUrl = s.log_url || "";
   el("current-run-title").textContent =
-    ["Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
+    [s.direct ? "API run" : "Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
   const failedRun = s.failed_runs?.find(job => job.slot === s.slot);
   const lastPhase = failedRun?.phase || s.phase;
   const phase = actions.indexOf(lastPhase === "Running Vibe" ? "Running Pi" : lastPhase);
   const completed = s.status === "succeeded";
   const stopped = ["failed", "interrupted"].includes(s.status);
   for (const [i, id] of actionIds.entries()) {
+    el(id + "-status").closest("details").hidden = !!s.direct && i > 1;
     let label = stopped ? (phase < 0 ? "Unknown" : "Skipped") : "Pending";
     if (completed || i < phase) label = "Done";
     else if (i === phase) label = stopped ? s.status : "Running";
@@ -669,7 +689,8 @@ function renderLive(s) {
   panel.hidden = s.status !== "running" || !(collecting || publishing || ["Running Pi","Running Vibe"].includes(s.phase));
   if (panel.hidden) return;
   const events = s.live_events || [];
-  const progress = collecting ? s.collection_progress || "Agent finished. Preparing the output snapshot."
+  const progress = s.render_view ? "Rendering · " + s.render_view
+    : collecting ? s.collection_progress || "Agent finished. Preparing the output snapshot."
     : publishing ? "Saving the snapshot to GitHub." : "";
   const signature = JSON.stringify([s.id, s.log_url, progress, events]);
   const last = events.at(-1);
@@ -705,7 +726,7 @@ el("monitor-select").onchange = event => {
 };
 function monitor(loop) {
   const key = job => job.log_url || loop.id + ":" + job.slot;
-  const active = loop.active_runs || [];
+  const active = [...(loop.status === "running" ? loop.active_runs || [] : []), ...(loop.direct_runs || [])];
   const records = new Map(runHistory.map(item => [item.log_url, item]));
   const jobs = active.map(job => ({...records.get(job.log_url), ...job, status:"running"}));
   for (const job of jobs) records.delete(job.log_url);
@@ -715,12 +736,12 @@ function monitor(loop) {
   jobs.push(...[...records.values()].filter(item => item.status !== "running"));
   const picker = el("monitor-select");
   el("monitor-picker").hidden = !jobs.length;
-  const signature = JSON.stringify(jobs.map(j => [key(j), j.status, j.round, j.started]));
+  const signature = JSON.stringify(jobs.map(j => [key(j), j.status, j.round, j.started, j.model, j.direct]));
   if (signature !== runListSignature) {
     runListSignature = signature;
     picker.replaceChildren(...jobs.map(item => {
       const label = [outcomes[item.status], item.candidate, runTime(item),
-                     item.round && "Round " + item.round, item.model].filter(Boolean).join(" · ");
+                     item.direct ? "API run" : item.round && "Round " + item.round, item.model].filter(Boolean).join(" · ");
       const option = new Option(label, key(item));
       option.dataset.result = item.status;
       return option;
@@ -731,6 +752,7 @@ function monitor(loop) {
   monitored = key(job);
   picker.value = monitored;
   picker.dataset.result = job.status;
+  if (job.direct && job.status === "running") return {...job, id:job.log_url};
   return job.status === "running" ? {...loop, live_events:[], ...job} : {...job, archived:true};
 }
 
@@ -752,10 +774,14 @@ function showPastRun(job) {
 }
 
 function render(loop) {
-  if (loop.id !== state.id) monitored = "";
+  if (loop.id !== state.id && !loop.direct_runs?.some(job => job.log_url === monitored)) monitored = "";
+  if (loop.direct_runs?.length && !state.direct_runs?.length && loop.status !== "running") monitored = "";
+  if (loop.direct_runs === undefined) loop.direct_runs = state.direct_runs || [];
   const s = monitor(loop);
   monitoredStart = s.archived ? Date.parse(s.started) : s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
   monitoredEnd = s.archived ? Date.parse(s.finished) : null;
+  monitoredDirect = !!s.direct && !s.archived;
+  el("cancel-direct").hidden = !monitoredDirect || !s.can_cancel_direct;
   showPastRun(s);
   markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
@@ -774,11 +800,11 @@ function render(loop) {
   el("cancel-loop").disabled = loop.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
-  const agentFinished = running && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
+  const agentFinished = s.status === "running" && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
   if (agentFinished) el("phase").textContent = "✅ " + (s.platform === "vibe" ? "Vibe" : "Pi") + " finished";
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
   el("phase").className=(s.status==="succeeded" || (agentFinished && !s.cancelling))?"success":(["failed","interrupted"].includes(s.status)?"error":"");
-  el("step").textContent=s.candidate?["Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
+  el("step").textContent=s.candidate?[s.direct ? "API run" : "Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
   if (s.archived) {
     el("phase").textContent = outcomes[s.status];
     el("phase").className = s.status === "finished" ? "success" : s.status === "failed" ? "error" : "";
@@ -791,6 +817,10 @@ function render(loop) {
   if (running && loop.mode) {
     const remaining = loop.mode === "infinite" ? "∞" : Math.max(0, loop.total - (loop.position || 0));
     el("count").textContent = loop.completed + " completed · " + remaining + " remaining after this run";
+  }
+  if (s.direct || s.archived) {
+    bar.hidden = true;
+    el("count").textContent = s.direct && !s.archived ? "Standalone run" : "";
   }
   updateTimers();
   el("detail").textContent=idle?"No loop has been started.":(s.detail ? (s.status==="failed"?s.phase+" · ":"")+s.detail : "")+(s.status==="failed"&&s.output?" Saved at "+s.output:"");
@@ -826,12 +856,20 @@ let revision=0;
 async function poll(){
   const rev=revision;
   try {
-    const status = await request("/api/loop");
-    if (Date.now() >= historyDue || status.id !== state.id || status.status !== state.status ||
+    const map = await request("/api/loop?map=true");
+    if (rev !== revision || submitting || savingMode) return;
+    const status = map.loop ? {...map.loop, direct_runs:map.runs.filter(run => run.direct)} : map;
+    if (map.setup) {
+      savedCapacity = map.setup.runtime.max_containers;
+      if (JSON.stringify(projects) !== JSON.stringify(map.setup.projects)) await loadProjects(map.setup.projects);
+    }
+    const changed = status.direct_runs?.map(job => job.log_url).join() !== state.direct_runs?.map(job => job.log_url).join();
+    if (changed) document.dispatchEvent(new Event("gallery:refresh"));
+    if (changed || Date.now() >= historyDue || status.id !== state.id || status.status !== state.status ||
         status.active_runs?.length !== state.active_runs?.length || status.completed !== state.completed) {
       try {
         runHistory = (await request("/api/logs?history=true&lines=1")).runs || [];
-        historyDue = Date.now() + (status.status === "running" ? 6000 : 30000);
+        historyDue = Date.now() + (status.status === "running" || status.direct_runs?.length ? 6000 : 30000);
       } catch { historyDue = Date.now() + 4000; }
     }
     if (status.status === "running" && status.completed !== state.completed)
@@ -841,7 +879,7 @@ async function poll(){
     if(rev===revision&&!submitting&&!savingMode){synced=true;el("network").textContent="";render(status);}
   }
   catch(e){if(rev===revision){synced=false;el("network").textContent=e.message;plan();}}
-  finally {setTimeout(poll, state.status==="running"?1500:4000);}
+  finally {setTimeout(poll, state.status==="running" || state.direct_runs?.length ? 1500 : 4000);}
 }
 el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
@@ -865,14 +903,14 @@ function capacityControls() {
     capacityLoop = loopId;
   }
   if (state.capacity) savedCapacity = state.capacity.default ?? state.capacity.current;
-  const active = activeRunCount();
+  const active = activeRunCount() + (state.direct_runs?.length || 0);
   const single = singleRound(state);
   const scheduled = single ? waitingKeys(state) : [];
   const waiting = single && waitingDraft ? [...waitingDraft] : scheduled;
   const changed = single ? JSON.stringify(scheduled) !== JSON.stringify(waiting)
     : running && state.mode === "infinite" && pendingCandidates.size > 0;
   const baseline = running ? (single ? Math.max(1, Math.min(state.capacity?.current ?? savedCapacity ?? 1, active + scheduled.length)) : active) : savedCapacity ?? 1;
-  const floor = running ? Math.max(1, active) : 1;
+  const floor = running ? Math.max(1, active) : Math.max(1, state.direct_runs?.length || 0);
   const queued = Math.max(0, (state.capacity?.maximum ?? 0) - (savedCapacity ?? 0));
   const ceiling = single ? Math.max(floor, Math.min(100, active + waiting.length)) : running ? Math.min(100, active + queued + pendingCandidates.size) : 100;
   const target = Math.min(ceiling, Math.max(floor, draftTarget ?? baseline));
@@ -882,7 +920,7 @@ function capacityControls() {
   const selected = (single ? waiting : [...pendingCandidates]).map(k => JSON.parse(k)[1]);
   el("capacity-status").textContent = running ? active + " active" +
     (selected.length ? (single ? " · Next: " : " · Selected to join: ") + selected.join(", ") : "") +
-    (changed ? " · Unsaved selection" : "") : "";
+    (changed ? " · Unsaved selection" : "") : state.direct_runs?.length ? state.direct_runs.length + " active via API" : "";
   el("capacity-down").disabled = !savedCapacity || target <= floor || capacityPending;
   el("capacity-up").disabled = !savedCapacity || target >= ceiling || capacityPending;
   el("save").disabled = !savedCapacity || (target === baseline && !changed) || capacityPending || (running && !!state.cancelling);
@@ -896,7 +934,7 @@ el("save").onclick = async () => {
   const single = singleRound(state);
   const maximum = running && !single ? Math.max(savedCapacity, target) : target;
   const additions = running ? [...pendingCandidates]
-    .slice(0, state.mode === "infinite" ? pendingCandidates.size : target - activeRunCount())
+    .slice(0, state.mode === "infinite" ? pendingCandidates.size : target - activeRunCount() - (state.direct_runs?.length || 0))
     .map(k => JSON.parse(k)) : [];
   capacityPending = true;
   capacityControls();
@@ -933,5 +971,5 @@ el("save").onclick = async () => {
 };
 loadProjects().catch(e=>{el("projects").textContent=e.message;});
 request("/health").then(h=>{savedCapacity=h.runtime.max_containers;el("maxc").value=savedCapacity;capacityControls();}).catch(e=>{el("settings-message").textContent=e.message;});
-setInterval(() => { if (state.status === "running") updateTimers(); }, 1000);
+setInterval(() => { if (state.status === "running" || monitoredDirect) updateTimers(); }, 1000);
 poll();

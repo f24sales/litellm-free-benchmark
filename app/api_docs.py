@@ -71,8 +71,16 @@ class LoopState(Message):
     id: str | None = None
     phase: str | None = None
     active_runs: list[dict] | None = None
+    direct_runs: list[dict] | None = None
     recent: list[dict] | None = None
     deselected: list[dict[str, str]] | None = None
+
+
+class BenchmarkMap(Message):
+    status: Literal["idle", "running"]
+    setup: dict
+    runs: list[dict]
+    loop: LoopState
 
 
 class View(Message):

@@ -20,7 +20,7 @@ def render_step(path):
     # The pre-run review and final render share one log.
     current = tail.rsplit("Blender quit", 1)[-1]
     matches = VIEW.findall(current)
-    if matches and "/workspace/" in current:
+    if matches and ("/workspace/" in current or "/instructions/previous.blend" in current):
         return matches[-1]
     return None
 

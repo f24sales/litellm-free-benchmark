@@ -67,6 +67,15 @@ def settings(name, cand, stage=None, reset=False):
 
 def cancel(loop_id, scope, log_url=None):
     global _cancel_loop
+    if scope == "direct":
+        if loop_id != "direct" or not log_url:
+            raise HTTPException(400, "Provide the exact direct run log URL")
+        job = next((job for job in runner.health()["running"]
+                    if job["log_url"] == log_url and job.get("can_cancel_direct")), None)
+        if not job:
+            raise HTTPException(409, "Direct run has changed")
+        runner.stop_candidate(job["candidate"], job["log"], direct=True)
+        return {"status": "cancelling", "log_url": log_url}
     with _guard:
         state = _read()
         if not _active or state["id"] != loop_id or state["status"] != "running":
