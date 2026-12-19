@@ -13,7 +13,7 @@ def test_separate_launches_survive_reload_and_do_not_leak_raw_logs(tmp_path):
                         f"2026-12-19T08:{i:02}:31+00:00 finished (exit {i % 2})\n")
         path.with_suffix(".log").write_text("private text")
     path.write_text("2026-12-19T08:12:29+00:00 started stage1.txt\n")
-    path.with_suffix(".log").write_text("private text /workspace/secret\nRendering plot_01 / garden\n")
+    path.with_suffix(".log").write_text("Rendering plot_01 / top\nBlender quit\nprivate text /workspace/secret\nRendering plot_01 / garden\n")
     current = {"active_runs": [{"log_url": "/api/logs/" + path.with_suffix(".log").name}]}
     RunHistory(tmp_path, target).publish(current)
     rows = json.loads(target.read_text())

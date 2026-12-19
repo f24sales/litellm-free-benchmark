@@ -17,8 +17,10 @@ def render_step(path):
     with path.open("rb") as stream:
         stream.seek(max(0, path.stat().st_size - 4096))
         tail = stream.read(4096).decode(errors="replace")
-    matches = VIEW.findall(tail)
-    if matches and "/workspace/" in tail and "Blender quit" not in tail:
+    # The pre-run review and final render share one log.
+    current = tail.rsplit("Blender quit", 1)[-1]
+    matches = VIEW.findall(current)
+    if matches and "/workspace/" in current:
         return matches[-1]
     return None
 
