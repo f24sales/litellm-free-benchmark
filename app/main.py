@@ -42,6 +42,13 @@ app = FastAPIOffline(
 )
 
 
+# Citadel refuses upstream redirects. Serve aliases with the original handlers.
+for alias, canonical in (("/api/openapi.json", "/openapi.json"),
+                         ("/api/docs", "/docs"), ("/swagger", "/docs")):
+    handler = next(route.endpoint for route in app.routes if route.path == canonical)
+    app.add_route(alias, handler, methods=["GET"], include_in_schema=False)
+
+
 def authed(request: Request) -> bool:
     return bool(BEARER) and (
         request.headers.get("authorization") == f"Bearer {BEARER}"

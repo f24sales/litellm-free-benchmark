@@ -42,6 +42,12 @@ With the benchmark bearer, `GET /health` returns the active candidate's
 `log_url`. Use GET on that exact path for its run events, `GET /api/logs`
 for the latest log, or `GET /api/loop` for current loop activity.
 
+For external OpenAPI clients use GET /openapi.json or /api/openapi.json with
+the benchmark bearer. Citadel requires the header on each request, including
+the assets under /static-offline-docs/. Use /docs over Tailscale for an
+interactive browser session. /api/docs and /swagger serve the same page
+directly because the API gateway refuses upstream redirects.
+
 Put optional access definitions in `access.json` beside each profile's
 `models.json`. Keys under `pi` and `vibe` are the IDs used in
 `stage_access`. Each entry has a display `label`. The built-in

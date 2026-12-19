@@ -23,6 +23,19 @@ class OpenApiTests(unittest.TestCase):
         self.assertEqual(list(png["200"]["content"]), ["image/png"])
         self.assertIn("409", png)
 
+    def test_citadel_documentation_routes(self):
+        import json
+        discovery = main.ROOT / "systemd/oracle/CLOUDFLARE-API_discovery.json"
+        operations = json.loads(discovery.read_bytes())["routes"][0]["operations"]
+        allowed = {op["path"] for op in operations if op["method"] == "GET" and op["requires_auth"]}
+        for canonical, aliases in (("/openapi.json", ["/api/openapi.json"]),
+                                   ("/docs", ["/api/docs", "/swagger"]), ("/redoc", [])):
+            for path in [canonical, *aliases]:
+                self.assertIn(path, allowed)
+                response = self.client.get(path, follow_redirects=False)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, self.client.get(canonical).content)
+
     def test_docs_use_local_assets(self):
         docs = self.client.get("/docs")
         self.assertEqual(docs.status_code, 200)

@@ -98,6 +98,51 @@
           "method": "POST",
           "path": "/mcp",
           "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/openapi.json",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/api/openapi.json",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/docs",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/api/docs",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/swagger",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/redoc",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/static-offline-docs/swagger-ui.css",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/static-offline-docs/swagger-ui-bundle.js",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
+          "path": "/static-offline-docs/redoc.standalone.js",
+          "requires_auth": true
         }
       ]
     }
