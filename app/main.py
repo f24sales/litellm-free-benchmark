@@ -85,6 +85,7 @@ class RuntimeIn(BaseModel):
     preview: bool = False
     expected: dict | None = None
     additions: list[tuple[str, str]] = Field(default_factory=list, max_length=100)
+    waiting: list[tuple[str, str]] | None = Field(default=None, max_length=100)
     loop_id: str | None = None
 
 
@@ -189,7 +190,7 @@ def add_candidate(name: str, cand: CandidateIn):
 @api.put("/api/runtime", tags=["Loops"])
 def runtime(body: RuntimeIn):
     return call("runtime", maximum=body.max_containers, preview=body.preview, expected=body.expected,
-                additions=body.additions, loop_id=body.loop_id)
+                additions=body.additions, loop_id=body.loop_id, waiting=body.waiting)
 
 
 @api.post("/api/projects/{name}/candidates/{cand}/run", tags=["Runs"])
@@ -258,8 +259,7 @@ def loop_status():
 
 @api.post("/api/loop", tags=["Loops"], status_code=202)
 def loop(body: LoopIn):
-    """Loop package: each run iterates every project candidate once,
-    podman run then commit+push on exit 0 (checkbox, default on)."""
+    """Run each selected candidate once, for several rounds, or until stopped."""
     if body.runs < 1 or body.runs > 100:
         raise HTTPException(400, "runs must be 1..100")
     if mode_handoff.pending():

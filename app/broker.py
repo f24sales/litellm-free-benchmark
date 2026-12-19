@@ -17,8 +17,8 @@ def candidate(name, candidate):
     return runner.add_candidate(name, runner.CandidateIn(**candidate))
 
 
-def runtime(maximum, preview=False, expected=None, additions=(), loop_id=None):
-    return loops.capacity(maximum, preview, expected, additions, loop_id)
+def runtime(maximum, preview=False, expected=None, additions=(), loop_id=None, waiting=None):
+    return loops.capacity(maximum, preview, expected, additions, loop_id, waiting)
 
 
 def plot_options(name):

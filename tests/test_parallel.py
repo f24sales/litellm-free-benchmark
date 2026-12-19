@@ -7,7 +7,8 @@ from fastapi import HTTPException
 from app import loops
 
 
-def test_confirm_raise_and_monitor_two_real_workers(tmp_path):
+@pytest.mark.parametrize("mode", ["loop", "once"])
+def test_confirm_raise_and_monitor_two_real_workers(tmp_path, mode):
     entered = {name: threading.Event() for name in ("left", "right")}
     release = threading.Event()
     project = dict(name="demo", roots={"workspace": str(tmp_path)}, candidates=[
@@ -28,7 +29,8 @@ def test_confirm_raise_and_monitor_two_real_workers(tmp_path):
          patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
          patch.object(loops.results, "snapshot", return_value=("out", 1)), \
          patch.object(loops.results, "publish_snapshot", return_value="abc"):
-        loops.start(1, ["demo"])
+        state = loops.start(1, ["demo"], mode=mode)
+        assert state["total"] == 2
         try:
             assert entered["left"].wait(2)
             offer = loops.capacity(2, preview=True)
@@ -91,3 +93,36 @@ def test_add_candidate_to_running_loop_with_free_slot(tmp_path):
             with loops._changed:
                 assert loops._changed.wait_for(lambda: not loops._active, timeout=3)
         assert loops.status()["completed"] == 2
+
+
+def test_one_run_edits_only_waiting_candidates(tmp_path):
+    project = dict(candidates=[dict(name=n) for n in ("left", "right")])
+    state = dict(id="live", status="running", mode="once", position=1,
+                 queue=[["demo", "left"]], queue_size=1, total=1, rounds=1,
+                 active_runs=[{"candidate": "left", "log_url": "/api/logs/left.log"}])
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops, "_active", True), patch.object(loops, "_cancel_loop", False), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.runner, "runtime", return_value={"max_containers": 2}), \
+         patch.object(loops.runner, "health", return_value={"running": []}):
+        loops._save(state)
+        params = dict(loop_id="live", waiting=[["demo", "right"]])
+        sequential = loops.capacity(1, preview=True, **params)
+        parallel = loops.capacity(2, preview=True, **params)
+        assert sequential["jobs"] == []
+        assert parallel["jobs"] == [["demo", "right"]]
+        assert loops._read() == state
+        loops.capacity(1, expected=sequential, **params)
+        edited = loops._read()
+        assert edited["total"] == 2
+        assert loops.upcoming(edited, loops.parallel_limit(edited)) == []
+        edited["active_runs"] = []
+        assert loops.upcoming(edited, loops.parallel_limit(edited)) == [("demo", "right")]
+        with pytest.raises(HTTPException):
+            loops.capacity(2, expected=parallel, **params)
+        with pytest.raises(HTTPException):
+            loops.capacity(2, loop_id="live", waiting=[["demo", "left"]], preview=True)
+        remove = loops.capacity(1, loop_id="live", waiting=[], preview=True)
+        loops.capacity(1, loop_id="live", waiting=[], expected=remove)
+        assert loops._read()["queue"] == [["demo", "left"]]
+        assert loops._read()["total"] == 1

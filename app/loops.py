@@ -40,6 +40,10 @@ def _save(state):
     os.replace(tmp, _state_file)
 
 
+def parallel_limit(state):
+    return state.get("once_limit") or runner.runtime()["max_containers"]
+
+
 def status():
     with _guard:
         state = _read()
@@ -47,9 +51,10 @@ def status():
             state.update(status="interrupted", detail="Runner restarted. Check the last candidate before retrying.")
             _save(state)
         if state["status"] == "running":
-            current = runner.runtime()["max_containers"]
+            current = parallel_limit(state)
             extra = 0 if _cancel_loop or state.get("failure") else max(0, len(upcoming(state, 100)) - len(upcoming(state, current)))
-            state["capacity"] = {"current": current, "maximum": min(100, current + extra)}
+            state["capacity"] = {"current": current, "maximum": min(100, current + extra),
+                                 "default": runner.runtime()["max_containers"]}
         return state
 
 
@@ -127,9 +132,13 @@ def continue_completed(loop_id, mode, turns):
 def set_mode(state, mode, runs):
     if mode not in ("once", "loop", "infinite") or type(runs) is not int or not 1 <= runs <= 100:
         raise HTTPException(400, "Select a run mode and 1 to 100 rounds")
+    state.pop("once_limit", None)
     state.update(mode=mode, rounds=runs)
     if mode == "once":
-        state["total"] = max(1, state.get("position", 0))
+        # Finish one round of selected candidates, including any already running.
+        size = state["queue_size"]
+        state["rounds"] = max(1, (state.get("position", 0) + size - 1) // size)
+        state["total"] = state["rounds"] * size
     elif mode == "infinite":
         state["total"] = None
     else:
@@ -219,13 +228,56 @@ def enroll(state, additions):
         state["rounds"] = max(state["rounds"], (state["total"] + len(rotation) - 1) // len(rotation))
 
 
-def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None):
+def edit_waiting(state, waiting, maximum, preview, expected):
+    """Replace only the unstarted suffix of a single round under the scheduler lock."""
+    cursor = state["position"]
+    queue = state["queue"]
+    if state["mode"] != "once" or state["rounds"] != 1 or cursor > len(queue):
+        raise HTTPException(409, "The run mode changed. Reload the candidate list.")
+    if maximum < len(state.get("active_runs", [])):
+        raise HTTPException(409, "Running candidates must keep their slots")
+    fixed = queue[:cursor]
+    seen = set(map(tuple, fixed))
+    for name, cand in waiting:
+        if (name, cand) in seen:
+            raise HTTPException(409, "Candidate already started or selected twice")
+        seen.add((name, cand))
+        project = runner.load_project(runner.safe_id(name))
+        candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
+        if candidate is None:
+            raise HTTPException(409, "Candidate selection has changed")
+        if project.get("stages_dir"):
+            prompt = runner.stage_files(project).get(candidate.get("stage"))
+            if not prompt or not prompt.read_text().strip():
+                raise HTTPException(409, f"Missing stage prompt for {name}/{cand}")
+    updated = fixed + [list(pair) for pair in waiting]
+    if not updated:
+        raise HTTPException(409, "At least one candidate is required")
+    offer = dict(loop=state["id"], previous=parallel_limit(state), maximum=maximum,
+                 position=cursor, previous_queue=queue, queue=updated)
+    state.update(queue=updated, queue_size=len(updated), total=len(updated), once_limit=maximum)
+    offer["jobs"] = [list(pair) for pair in upcoming(state, maximum)]
+    if preview:
+        return offer
+    if expected != offer:
+        raise HTTPException(409, "The queue changed. Review the candidate list again.")
+    _save(state)
+    _changed.notify_all()
+    return {"max_containers": maximum}
+
+
+def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, waiting=None):
     if type(maximum) is not int or not 1 <= maximum <= 100:
         raise HTTPException(400, "Choose between 1 and 100 parallel runs")
     with _changed:
         state = _read()
-        current = runner.runtime()["max_containers"]
         running = state["status"] == "running" and _active
+        current = parallel_limit(state) if running else runner.runtime()["max_containers"]
+        if waiting is not None:
+            if (not running or state["id"] != loop_id or _cancel_loop or state.get("failure")
+                    or additions):
+                raise HTTPException(409, "Run has changed")
+            return edit_waiting(state, waiting, maximum, preview, expected)
         if running and maximum < current:
             raise HTTPException(409, "Only increases are available during a loop")
         if additions:
@@ -251,8 +303,11 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None):
         if expected != offer and (expected is not None or jobs):
             raise HTTPException(409, "The queue changed. Review the parallel run count again.")
         if maximum != current:
-            runner.save_runtime({"max_containers": maximum})
-        if additions:
+            if running and state.get("once_limit"):
+                state["once_limit"] = maximum
+            else:
+                runner.save_runtime({"max_containers": maximum})
+        if additions or (running and state.get("once_limit")):
             _save(state)
         _changed.notify_all()
         return {"max_containers": maximum}
@@ -270,6 +325,7 @@ def _execute(state, candidates, position=0):
         for key in ("total", "rounds", "mode", "cancelling", "queue", "queue_size"):
             if key in disk:
                 state[key] = disk[key]
+        state["once_limit"] = disk.get("once_limit")
         state["active_runs"] = list(active.values())
         if active:
             state.update(next(iter(active.values())))
@@ -373,7 +429,7 @@ def _execute(state, candidates, position=0):
             persist()
             while True:
                 persist()
-                ready = [] if _cancel_loop or failure else upcoming(state, runner.runtime()["max_containers"])
+                ready = [] if _cancel_loop or failure else upcoming(state, parallel_limit(state))
                 for name, cand in ready:
                     position = state["position"]
                     rounds_by_candidate[name, cand] = rounds_by_candidate.get((name, cand), 0) + 1

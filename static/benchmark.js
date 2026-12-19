@@ -109,7 +109,7 @@ let selectedMode = "loop", savingMode = false;
 function plan() {
   const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
   const rounds=el("rounds").valueAsNumber, valid=selectedMode !== "loop" || (Number.isInteger(rounds)&&rounds>=1&&rounds<=100);
-  const total=selectedMode === "once" ? 1 : n*rounds;
+  const total=selectedMode === "once" ? n : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   const running = state.status === "running";
@@ -369,17 +369,27 @@ function stageSelect(project,candidate) {
   return select;
 }
 const pendingCandidates = new Set();
-let selectionLoop;
+let selectionLoop, waitingDraft = null;
+function singleRound(loop) {
+  return loop.status === "running" && loop.mode === "once" && loop.rounds === 1 && Array.isArray(loop.queue);
+}
+function waitingKeys(loop) {
+  return loop.queue.slice(loop.position || 0).map(([p,c]) => plotKey(p,c));
+}
 function syncLoopSelection(loop) {
   const running = loop.status === "running" && Array.isArray(loop.queue);
   const id = running ? loop.id : null;
-  if (selectionLoop !== id) pendingCandidates.clear();
+  if (selectionLoop !== id || !singleRound(loop)) waitingDraft = null;
+  if (selectionLoop !== id || singleRound(loop)) pendingCandidates.clear();
   selectionLoop = id;
-  const enrolled = new Set((loop.queue || []).map(([p,c]) => plotKey(p,c)));
+  const single = singleRound(loop);
+  const enrolled = new Set((single ? loop.queue.slice(0,loop.position || 0) : loop.queue || []).map(([p,c]) => plotKey(p,c)));
+  const waiting = single ? waitingDraft || new Set(waitingKeys(loop)) : pendingCandidates;
+  if (single) for (const key of enrolled) waiting.delete(key);
   for (const input of document.querySelectorAll(".plot-label input")) {
     const key = plotKey(input.dataset.project, input.value);
     if (enrolled.has(key)) pendingCandidates.delete(key);
-    input.checked = running ? enrolled.has(key) || pendingCandidates.has(key) : !excluded.has(key);
+    input.checked = running ? enrolled.has(key) || waiting.has(key) : !excluded.has(key);
     input.disabled = running && enrolled.has(key);
   }
   for (const card of document.querySelectorAll(".project-card")) card.refreshCount();
@@ -422,7 +432,10 @@ async function loadProjects() {
       if (input.disabled) return;
       input.checked = checked;
       const key = plotKey(p.name,input.value);
-      if (selectionLoop) {
+      if (singleRound(state)) {
+        waitingDraft ??= new Set(waitingKeys(state));
+        if (checked) waitingDraft.add(key); else waitingDraft.delete(key);
+      } else if (selectionLoop) {
         if (checked) pendingCandidates.add(key); else pendingCandidates.delete(key);
       } else if (checked) excluded.delete(key); else excluded.add(key);
     }
@@ -775,22 +788,27 @@ function capacityControls() {
     draftTarget = null;
     capacityLoop = loopId;
   }
-  if (state.capacity) savedCapacity = state.capacity.current;
+  if (state.capacity) savedCapacity = state.capacity.default ?? state.capacity.current;
   const active = activeRunCount();
-  const baseline = running ? active : savedCapacity ?? 1;
-  const floor = running ? active : 1;
+  const single = singleRound(state);
+  const scheduled = single ? waitingKeys(state) : [];
+  const waiting = single && waitingDraft ? [...waitingDraft] : scheduled;
+  const changed = single && JSON.stringify(scheduled) !== JSON.stringify(waiting);
+  const baseline = running ? (single ? Math.max(1, Math.min(state.capacity?.current ?? savedCapacity ?? 1, active + scheduled.length)) : active) : savedCapacity ?? 1;
+  const floor = running ? Math.max(1, active) : 1;
   const queued = Math.max(0, (state.capacity?.maximum ?? 0) - (savedCapacity ?? 0));
-  const ceiling = running ? Math.min(100, active + queued + pendingCandidates.size) : 100;
+  const ceiling = single ? Math.max(floor, Math.min(100, active + waiting.length)) : running ? Math.min(100, active + queued + pendingCandidates.size) : 100;
   const target = Math.min(ceiling, Math.max(floor, draftTarget ?? baseline));
   draftTarget = target === baseline ? null : target;
   el("capacity-label").textContent = running ? "Parallel runs" : "Parallel run limit";
   el("maxc").value = target;
-  const selected = [...pendingCandidates].map(k => JSON.parse(k)[1]);
+  const selected = (single ? waiting : [...pendingCandidates]).map(k => JSON.parse(k)[1]);
   el("capacity-status").textContent = running ? active + " active" +
-    (selected.length ? " · Selected to join: " + selected.join(", ") : "") : "";
+    (selected.length ? (single ? " · Next: " : " · Selected to join: ") + selected.join(", ") : "") +
+    (changed ? " · Unsaved selection" : "") : "";
   el("capacity-down").disabled = !savedCapacity || target <= floor || capacityPending;
   el("capacity-up").disabled = !savedCapacity || target >= ceiling || capacityPending;
-  el("save").disabled = !savedCapacity || target === baseline || capacityPending;
+  el("save").disabled = !savedCapacity || (target === baseline && !changed) || capacityPending || (running && !!state.cancelling);
 }
 for (const [id, delta] of [["capacity-up", 1], ["capacity-down", -1]]) {
   el(id).onclick = () => { draftTarget = Number(el("maxc").value) + delta; capacityControls(); };
@@ -798,20 +816,34 @@ for (const [id, delta] of [["capacity-up", 1], ["capacity-down", -1]]) {
 el("save").onclick = async () => {
   const target = Number(el("maxc").value);
   const running = state.status === "running";
-  const maximum = running ? Math.max(savedCapacity, target) : target;
+  const single = singleRound(state);
+  const maximum = running && !single ? Math.max(savedCapacity, target) : target;
   const additions = running ? [...pendingCandidates].slice(0, target - activeRunCount()).map(k => JSON.parse(k)) : [];
   capacityPending = true;
   capacityControls();
   try {
     const change = {max_containers:maximum, loop_id:state.id, additions};
+    if (single) change.waiting = [...(waitingDraft || waitingKeys(state))].map(k => JSON.parse(k));
     const offer = await request("/api/runtime", "PUT", {...change, preview:true});
     const names = offer.jobs.map(([project,candidate]) => project + " / " + candidate);
     const count = names.length;
     const detail = count ? "This will start " + count + " new run" + (count === 1 ? "" : "s") + " now. " + names.join(", ")
       : "This will start 0 new runs now.";
-    if (!await confirmAction(change.additions.length ? "Start selected candidates?" : "Set parallel runs to " + maximum + "?", detail, "Save", "Go back")) return;
+    const later = single ? change.waiting.slice(count).map(([,candidate]) => candidate) : [];
+    const removed = single ? offer.previous_queue.slice(offer.position).filter(([p,c]) =>
+      !change.waiting.some(([project,candidate]) => project === p && candidate === c)) : [];
+    const message = detail + (later.length ? " Waiting: " + later.join(", ") + "." : "") +
+      (removed.length ? " Remove from queue: " + removed.map(([,c]) => c).join(", ") + "." : "");
+    if (!await confirmAction(single ? "Save this round?" : change.additions.length ? "Start selected candidates?" : "Set parallel runs to " + maximum + "?", message, "Save", "Go back")) return;
     const result = await request("/api/runtime", "PUT", {...change, expected:offer});
     draftTarget = null;
+    if (single) {
+      waitingDraft = null;
+      revision++;
+      render(await request("/api/loop"));
+      el("settings-message").textContent = count ? "Starting " + names.join(", ") + "." : "Candidate queue saved.";
+      return;
+    }
     savedCapacity = result.max_containers;
     if (change.additions.length) render(await request("/api/loop"));
     if (state.capacity) state.capacity = {...state.capacity, current:savedCapacity};
