@@ -76,3 +76,44 @@ For Pi candidates, `thinking` sets the default CLI thinking level and
 `stage_thinking` overrides it for the selected numeric stage. For example,
 `"thinking": "medium", "stage_thinking": {"0": "high"}` runs stage 0 at high
 and every later stage at medium, including a resumed session.
+
+## Rendering gallery
+
+Opt in per project with `gallery.json` next to `project.json`. Views are
+ordered suffixes with display labels. Use an absolute container path within
+the workspace or a variable from the project environment.
+
+```json
+{
+  "directory": "$EXPORT",
+  "views": {"west": "West", "east": "East"},
+  "companions": [".blend", "_audit.json"],
+  "preview_directory": "renderings",
+  "render_now": true
+}
+```
+
+With `$EXPORT` set to `/workspace/exports`, the gallery looks under
+`candidates/<candidate>/runs/<run>/files/exports/` for a complete set
+like `house_west.png` and `house_east.png`. Both files and the optional
+companions must share a stem and appear in that run's manifest. The newest
+complete run wins. Within a run, the highest natural filename wins.
+An optional `candidates/<candidate>/renderings/<run>/<view>.png` set
+overrides only the matching run, keeping its original outputs intact.
+
+The authenticated web app and MCP share the same gallery. Use
+`list_renderings` to discover available projects, candidates, views and
+revisions. `get_rendering` takes `name`, `cand`, `view` and an optional
+`revision`. It returns an MCP image. Pass the revision to avoid mixing
+images from different builds. Fetch one view at a time.
+
+`render_status` and `render_now` take `name` and `cand`. Manual previews
+require `render_now` enabled, a project renderer supporting `--preview`
+and a saved Blender file in the configured directory. The runner compares
+the latest save time with the completed run or previous preview's source
+time. Only a newer save starts an isolated preview. Use `render_status`
+to follow it. The previous complete set stays visible until all views
+pass validation. On-demand images live under the runner data directory
+in `renderings/<project>/<candidate>/` and stay out of build commits.
+The preview worker allows one concurrent job with one CPU and up to 5 GiB
+of memory. It has no model credentials or network access.

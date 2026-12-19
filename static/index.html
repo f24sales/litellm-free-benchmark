@@ -1,9 +1,15 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css">
+<link rel="stylesheet" href="/static/gallery.css">
+<script defer src="/static/gallery.js"></script>
 <script defer src="/static/benchmark.js"></script></head>
 <body><header><div class="wrap brand"><a class="benchmark-home" href="/"><img src="/favicon.svg" width="35" height="35" alt="">Benchmark</a><a class="wordmark" href="https://www.f24-sales.com/"><img src="/static/F24SALES_white_blue_dark_1200.png" alt="F24 SALES"></a></div></header>
 <main class="wrap"><h1>Benchmark runs</h1>
+<section id="renderings" aria-labelledby="gallery-title" hidden>
+<div class="gallery-heading"><h2 id="gallery-title">Latest renderings</h2><small id="gallery-project"></small></div>
+<div id="gallery-cards"></div>
+</section>
 <div class="layout"><section class="panel"><h2>Start a loop</h2>
 <form id="loop-form"><fieldset><legend>Projects</legend><div id="projects">Loading projects…</div></fieldset>
 <p id="mode-help" class="muted" hidden>Choose how to continue after the current run.</p>
@@ -29,6 +35,26 @@
 </details><div id="results"></div></section></div>
 
 </main>
+<dialog id="gallery" aria-labelledby="gallery-name">
+  <div class="gallery-bar">
+    <div><small id="gallery-context"></small><h2 id="gallery-name"></h2></div>
+    <button type="button" class="secondary" id="gallery-close" aria-label="Close gallery" autofocus>×</button>
+  </div>
+  <div id="gallery-frame">
+    <div id="gallery-slides"></div>
+    <button type="button" id="gallery-prev" aria-label="Previous view">‹</button>
+    <button type="button" id="gallery-next" aria-label="Next view">›</button>
+  </div>
+  <div class="gallery-bar">
+    <strong id="gallery-caption" aria-live="polite"></strong>
+    <a id="gallery-original" target="_blank" rel="noopener">Open PNG ↗</a>
+  </div>
+  <div id="gallery-thumbs" role="group" aria-label="Choose a view"></div>
+  <div class="gallery-bar gallery-footer">
+    <div><div id="gallery-freshness" role="status"></div><small id="gallery-time"></small></div>
+    <button type="button" id="gallery-render" hidden>Render now</button>
+  </div>
+</dialog>
 <dialog id="new-plot" aria-labelledby="plot-title"><form id="plot-form">
 <div class="dialog-heading"><div><small id="plot-project"></small><h2 id="plot-title">Add candidate</h2></div><button type="button" class="secondary" id="close-plot" aria-label="Close">×</button></div>
 <label>Candidate ID<input name="name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" maxlength="64" placeholder="plot_03" autofocus></label>

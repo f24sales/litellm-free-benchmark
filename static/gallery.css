@@ -1,0 +1,69 @@
+#renderings { margin:0 0 1.65rem; }
+.gallery-heading,.gallery-bar { display:flex; align-items:center; justify-content:space-between; gap:.75rem; }
+.gallery-heading { margin-bottom:.65rem; flex-wrap:wrap; gap:.25rem; }
+.gallery-heading h2,.gallery-bar h2 { margin:0; }
+.gallery-heading small,.gallery-bar small,.gallery-card small { color:var(--muted); font-weight:400; overflow-wrap:anywhere; }
+#gallery-cards {
+  display:grid; grid-auto-flow:column; grid-auto-columns:calc(50% - 8px); gap:16px;
+  overflow-x:auto; scroll-snap-type:x proximity; padding:5px; margin:-5px;
+}
+.gallery-card {
+  display:grid; grid-template-columns:48% minmax(0,1fr); align-items:center;
+  text-align:left; overflow:hidden; padding:0; border-radius:14px; scroll-snap-align:start;
+  background:var(--panel); color:var(--ink); border:1px solid var(--line);
+}
+.gallery-card img { width:100%; display:block; height:100%; min-height:9rem; max-height:11rem; object-fit:cover; }
+.gallery-card span { display:grid; padding:1rem; gap:.1rem; overflow-wrap:anywhere; }
+.gallery-card strong { font-size:1.28rem; }
+.gallery-card b { margin-top:.85rem; font-size:.9rem; color:var(--accent); }
+.gallery-card:hover,.gallery-open:hover,#gallery button:hover { border-color:var(--accent); }
+.gallery-open { color:var(--accent); }
+html:has(#gallery[open]) { overflow:hidden; }
+#gallery { width:min(72rem,96vw); max-height:96dvh; padding:0; background:var(--base); }
+#gallery::backdrop { background:#040b15ed; }
+.gallery-bar { padding:.7rem 1rem; flex-wrap:wrap; }
+.gallery-bar>div { min-width:0; overflow-wrap:anywhere; }
+.gallery-bar:first-child { flex-wrap:nowrap; }
+#gallery-close,#gallery-prev,#gallery-next { width:44px; height:44px; flex:none; padding:0; font-size:1.65rem; }
+#gallery-frame { position:relative; background:#0b1522; }
+#gallery-slides img { display:block; width:100%; height:clamp(170px,calc(93dvh - 19rem),72dvh); object-fit:contain; }
+#gallery-slides { touch-action:pan-y pinch-zoom; user-select:none; }
+#gallery-prev,#gallery-next {
+  position:absolute; border-radius:50%; top:50%; transform:translateY(-50%);
+  background:#101d2edb; color:var(--ink); border:1px solid #ffffff70; font-size:2rem; line-height:1;
+}
+#gallery-prev { left:12px; }
+#gallery-next { right:12px; }
+#gallery-original { font-size:.9rem; }
+#gallery-thumbs { display:flex; justify-content:safe center; gap:.6rem; padding:.3rem 1rem .75rem; overflow:auto; }
+#gallery-thumbs button { flex:0 0 7rem; border:2px solid transparent; padding:2px; background:transparent; color:var(--muted); font-size:.8rem; }
+#gallery-thumbs img { display:block; width:100%; height:3.3rem; border-radius:4px; object-fit:cover; margin-bottom:.2rem; }
+#gallery-thumbs [aria-pressed=true] { border-color:var(--accent); color:var(--ink); background:var(--panel); }
+.gallery-footer { background:var(--panel); border-top:1px solid var(--line); }
+#gallery-freshness { font-weight:650; }
+#gallery-freshness.current { color:#95e0b0; }
+#gallery-freshness.current::before { content:"✓ "; }
+#gallery-freshness.busy::before {
+  content:""; display:inline-block; width:.9em; height:.9em; border-radius:50%; margin-right:.6em;
+  border:2px solid var(--line); border-top-color:var(--accent); vertical-align:middle;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #gallery-freshness.busy::before { animation:spin 1s linear infinite; }
+}
+@media(max-width:850px) {
+  .gallery-card { grid-template-columns:43% minmax(0,1fr); }
+  .gallery-card span { padding:.7rem; }
+}
+@media(max-width:720px) {
+  #gallery-cards { grid-auto-columns:92%; gap:10px; }
+  .gallery-card img { min-height:8rem; max-height:9rem; }
+  .gallery-card strong { font-size:1.1rem; }
+  #gallery-thumbs { padding-inline:.45rem; gap:.3rem; }
+  #gallery-thumbs button { flex-basis:calc(25% - .25rem); min-width:4rem; font-size:.73rem; }
+  #gallery-thumbs img { height:2.6rem; }
+  #gallery-slides img { height:min(64vw,50dvh); }
+  #gallery-prev { left:0; }
+  #gallery-next { right:0; }
+  .gallery-bar { padding:.65rem .75rem; }
+  #gallery-prev,#gallery-next { background:#101d2e99; }
+}

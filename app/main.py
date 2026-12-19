@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
-from . import mode_handoff
+from . import mode_handoff, gallery_api
 from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +37,9 @@ def auth(request: Request, authorization: str = Header(default="")):
             authorization == f"Bearer {BEARER}"
             or request.cookies.get("orchestrator_bearer") == BEARER):
         raise HTTPException(401, "unauthorized")
+
+
+app.include_router(gallery_api.router, dependencies=[Depends(auth)])
 
 
 class CandidateIn(BaseModel):
@@ -258,7 +261,7 @@ def index(request: Request):
                             status_code=401)
     assets = ROOT / "static"
     html = (assets / "index.html").read_text().replace("{{scheme_prompt}}", SCHEME_PROMPT)
-    for filename in ("benchmark.js", "benchmark.css"):
+    for filename in ("benchmark.js", "benchmark.css", "gallery.js", "gallery.css"):
         version = sha256((assets / filename).read_bytes()).hexdigest()[:16]
         html = html.replace(f'"/static/{filename}"', f'"/static/{filename}?v={version}"')
     return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})

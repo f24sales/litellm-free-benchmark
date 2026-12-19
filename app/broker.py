@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import loops, runner, plot_setup, project_prompt
+from . import loops, runner, plot_setup, project_prompt, gallery, gallery_job
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -104,6 +104,8 @@ def project_prompt_settings(name, text=None, expected=None, variables=None):
 
 
 ACTIONS = {
+    "render_now": gallery_job.render_now, "render_status": gallery_job.status,
+    "list_renderings": gallery.list_renderings, "get_rendering": gallery.get_rendering,
     "projectPrompt": project_prompt_settings,
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
     "continueCompleted": loops.continue_completed, "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
@@ -129,7 +131,12 @@ class Request(socketserver.StreamRequestHandler):
             reply = {"status": 400, "error": "Invalid runner request"}
         else:
             try:
-                reply = {"result": action(**params)}
+                value = action(**params)
+                if isinstance(value, bytes):
+                    self.wfile.write(json.dumps({"image_bytes": len(value)}).encode() + b"\n")
+                    self.wfile.write(value)
+                    return
+                reply = {"result": value}
             except HTTPException as error:
                 reply = {"status": error.status_code, "error": error.detail}
             except (TypeError, ValidationError):

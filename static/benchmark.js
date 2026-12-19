@@ -448,19 +448,27 @@ async function loadProjects() {
       const edit = document.createElement("button");
       edit.type = "button"; edit.className = "secondary"; edit.textContent = "Stage settings";
       edit.onclick = () => openStagePlan(p,c);
-      row.append(edit);
+      const actions = document.createElement("div");
+      actions.className = "plot-actions";
+      actions.dataset.galleryProject = p.name;
+      actions.dataset.galleryCandidate = c.name;
+      actions.append(edit);
+      row.append(actions);
       body.append(row);
     }
+    const footer = document.createElement("div");
+    footer.className = "project-actions";
+    body.append(footer);
     const add = document.createElement("button");
     add.type = "button"; add.className = "add-plot"; add.textContent = "+ Add candidate";
-    add.onclick = () => addPlot(p); body.append(add);
+    add.onclick = () => addPlot(p); footer.append(add);
     if (p.has_prompt) {
       const editPrompt = document.createElement("button");
       editPrompt.type = "button";
       editPrompt.className = "secondary";
       editPrompt.textContent = "Project prompt";
       editPrompt.onclick = () => openProjectPrompt(p);
-      body.append(editPrompt);
+      footer.append(editPrompt);
     }
     refresh();
     if (!expandedBefore.has(p.name)) {
@@ -469,6 +477,7 @@ async function loadProjects() {
     }
     disclose(expanded.has(p.name)); group.append(head,body); box.append(group);
   }
+  document.dispatchEvent(new Event("gallery:refresh"));
   syncLoopSelection(state);
   if (!projects.length) box.textContent = "No projects available.";
   plan();
@@ -736,6 +745,8 @@ async function poll(){
   const rev=revision;
   try {
     const status = await request("/api/loop");
+    if (status.status === "running" && status.completed !== state.completed)
+      document.dispatchEvent(new Event("gallery:refresh"));
     if (state.status === "running" && status.status !== "running" ||
         status.status !== "running" && projects.some(p => !Array.isArray(p.stages))) await loadProjects();
     if(rev===revision&&!submitting&&!savingMode){synced=true;el("network").textContent="";render(status);}

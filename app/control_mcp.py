@@ -1,4 +1,5 @@
 """Authenticated, stateless MCP controls for the benchmark."""
+import base64
 import json
 
 from fastapi import HTTPException
@@ -16,6 +17,11 @@ def tool(name, description, properties, required):
 TEXT = {"type": "string"}
 TARGET = {"name": TEXT, "cand": TEXT}
 TOOLS = [
+    tool("render_status", "Check for a newer saved scene or a running preview.", TARGET, ["name", "cand"]),
+    tool("render_now", "Start a preview only for a newer saved scene. Check render_status for completion.", TARGET, ["name", "cand"]),
+    tool("list_renderings", "List latest complete galleries, with view IDs and revisions. Filter by project name or candidate.", TARGET, []),
+    tool("get_rendering", "View one PNG from list_renderings. Pass its revision to keep a set consistent.",
+         {**TARGET, "view": TEXT, "revision": TEXT}, ["name", "cand", "view"]),
     tool("loop_status", "Read the current loop, candidate and log URL.", {}, []),
     tool("projects", "List candidates, available stages and session volumes.", {}, []),
     tool("cancel", "Stop the named loop or its current candidate. For a candidate pass its current log_url.",
@@ -57,7 +63,11 @@ def dispatch(message):
         action = {"loop_status": "loopStatus", "set_stage": "settings", "reset_session": "settings"}.get(name, name)
         try:
             value = call(action, **args, **({"reset": True} if name == "reset_session" else {}))
-            result = {"content": [{"type": "text", "text": json.dumps(value)}]}
+            if name == "get_rendering":
+                result = {"content": [{"type": "image", "mimeType": "image/png",
+                                       "data": base64.b64encode(value).decode("ascii")}]}
+            else:
+                result = {"content": [{"type": "text", "text": json.dumps(value)}]}
         except HTTPException as error:
             result = {"isError": True, "content": [{"type": "text", "text": str(error.detail)}]}
     else:
