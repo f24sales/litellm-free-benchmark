@@ -61,6 +61,8 @@ def main():
         args = [cli, "--resume", session] if exists else [cli, "--session-id", session, "--model", alias]
         if effort and not exists:
             args.extend(["--thinking", effort])
+        if prompt[1:] == ["--review"]:
+            args.extend(["--add-dir", "/review"])
         os.execvp(cli, [*args, "--prompt", prompt[0]])
 
 

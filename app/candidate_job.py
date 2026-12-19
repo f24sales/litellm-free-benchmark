@@ -20,12 +20,14 @@ def main():
     podman = sys.argv[1]
     plan = json.load(sys.stdin)
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
-    render = prepare_render(plan[3])
+    render = prepare_render(plan[3], cidfile.parent, plan[1], plan[4])
     ensure_runner(podman, plan, cidfile=cidfile)
     container = cidfile.read_text().strip()
     try:
-        code = subprocess.run(pi_command(podman, container, plan[4])).returncode
-        if code == 0 and render:
+        code = render.preview(podman, container) if render else 0
+        if code == 0:
+            code = subprocess.run(pi_command(podman, container, plan[4])).returncode
+        if code == 0 and render and render.render_export:
             code = render.run(podman, container)
     finally:
         # Reap conmon before the user manager waits for the service cgroup.

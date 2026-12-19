@@ -1,9 +1,24 @@
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from app.candidate_render import prepare_render
+
+
+VIEWS = ("lake", "entrance", "garden", "top")
+
+
+def install_tasks(project):
+    (project / "tasks.json").write_text(json.dumps({
+        "version": 1, "from_stage": 1,
+        "before_agent": {"render_previous": True},
+        "agent": {"review_prompt": "review.txt", "attach_images": ["vibe", "pi"]},
+        "after_agent": {"render_export": True},
+    }))
+    (project / "review.txt").write_text("Inspect these views:\n$REVIEW_IMAGES")
+    (project / "render/render.json").write_text(json.dumps({"views": dict.fromkeys(VIEWS, {})}))
 
 
 class CandidateRenderTest(unittest.TestCase):
@@ -15,15 +30,16 @@ class CandidateRenderTest(unittest.TestCase):
             args = ["-v", f"{root}:/workspace:rw", "-v", f"{root}/plot_09:/data:ro",
                     "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
                     "-v", f"{project}/stage1.txt:/instructions/stage1.txt:ro", "image"]
-            self.assertIsNone(prepare_render(args))
+            self.assertIsNone(prepare_render(args, root, "project/plot_09"))
             (project / "render").mkdir()
             (project / "render/render.py").touch()
-            (project / "render/render.json").touch()
+            self.assertIsNone(prepare_render(args, root, "project/plot_09"))
+            install_tasks(project)
             (project / "env.json").write_text('{"EXPORT":"/workspace/custom"}')
-            self.assertIsNone(prepare_render([a.replace("stage1", "stage0") for a in args]))
+            self.assertIsNone(prepare_render([a.replace("stage1", "stage0") for a in args], root, "project/plot_09"))
             (root / "custom").mkdir()
             (root / "custom/map.blend").touch()
-            job = prepare_render(args)
+            job = prepare_render(args, root, "project/plot_09")
             self.assertEqual(args[-1], "image")
             self.assertIn(f"{project}/render/render.py:/instructions/render.py:ro", args)
             with self.assertRaises(RuntimeError):
@@ -34,3 +50,137 @@ class CandidateRenderTest(unittest.TestCase):
                 run.return_value.returncode = 1
                 self.assertEqual(job.run("podman", "test"), 1)
                 self.assertEqual(run.call_args.args[0][-2:], ["/workspace/custom/new.blend", "plot_09"])
+
+    def test_published_review_is_read_only_and_separate_from_exports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project = root / "project"
+            (project / "render").mkdir(parents=True)
+            for name in ("render.py", "render.json"):
+                (project / "render" / name).touch()
+            install_tasks(project)
+            args = ["-v", f"{root}:/workspace:rw", "-v", f"{root}/plot_09:/data:ro",
+                    "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
+                    "-v", f"{project}/stage1.txt:/instructions/stage1.txt:ro", "image"]
+            for index in range(3):
+                run = project / "candidates/plot_09/runs" / str(index)
+                folder = run / "files/exports"
+                folder.mkdir(parents=True)
+                (run / "run.json").write_text(json.dumps({
+                    "project": "project", "candidate": "plot_09", "finished": str(index)}))
+                (folder / "old.blend").touch()
+                if index != 2:
+                    (folder / "old_audit.json").touch()
+            (root / "exports").mkdir()
+            (root / "exports/unpublished.blend").touch()
+            # A different candidate can share the plot but must not see its builds.
+            sibling = prepare_render(args.copy(), root, "project/other")
+            self.assertIsNone(sibling.review)
+            argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", "id", "alias", "high", "build"]
+            job = prepare_render(args, root, "project/plot_09", argv)
+            self.assertEqual(argv[-1], "--review")
+            self.assertIn("build\n\nInspect these views:\n@/review/lake.png", argv[-2])
+            self.assertEqual(argv[-2].count("@/review/"), 4)
+            source = project / "candidates/plot_09/runs/1/files/exports"
+            self.assertIn(f"{source}/old.blend:/instructions/previous.blend:ro", args)
+            self.assertIn(f"{source}/old_audit.json:/instructions/previous_audit.json:ro", args)
+            self.assertIn(f"{root}/review:/review:ro", args)
+            with patch("app.candidate_render.subprocess.run") as run:
+                run.return_value.returncode = 1
+                self.assertEqual(job.preview("podman", "test"), 1)
+                run.return_value.returncode = 0
+                with self.assertRaises(RuntimeError):
+                    job.preview("podman", "test")
+                for name in ("lake", "entrance", "garden", "top"):
+                    (root / "preview" / (name + ".png")).write_bytes(b"image")
+                self.assertEqual(job.preview("podman", "test"), 0)
+                self.assertEqual(run.call_args.args[0][-3:], ["/instructions/previous.blend", "plot_09", "--preview"])
+            self.assertEqual(len(list(job.review.glob("*.png"))), 4)
+            self.assertEqual(list((root / "preview").iterdir()), [])
+            self.assertEqual(list((root / "exports").glob("*.png")), [])
+
+    def test_agent_between_renders_and_cleanup_on_failure(self):
+        from app import candidate_job
+        import io
+        from unittest.mock import Mock
+        for agent in ("pi", "vibe"):
+            for preview_code, agent_code in ((0, 0), (1, 0), (0, 1)):
+                with self.subTest(agent=agent, preview=preview_code, exit=agent_code), tempfile.TemporaryDirectory() as tmp:
+                    events = []
+                    plan = ["test", "owner", "digest", [], [agent, "prompt"]]
+                    render = Mock()
+                    render.preview.side_effect = lambda *_: events.append("preview") or preview_code
+                    render.run.side_effect = lambda *_: events.append("export") or 0
+                    def execute(cmd, **kwargs):
+                        events.append("cleanup" if cmd[1] == "rm" else cmd[-2])
+                        return Mock(returncode=0 if cmd[1] == "rm" else agent_code)
+                    (Path(tmp) / "container.id").write_text("candidate")
+                    with patch.dict("os.environ", RUNTIME_DIRECTORY=tmp), \
+                            patch("sys.argv", ["job", "podman"]), patch("sys.stdin", io.StringIO(json.dumps(plan))), \
+                            patch.object(candidate_job, "prepare_render", return_value=render), \
+                            patch.object(candidate_job, "ensure_runner"), patch("subprocess.run", side_effect=execute):
+                        self.assertEqual(candidate_job.main(), preview_code or agent_code)
+                    expected = ["preview"]
+                    if not preview_code:
+                        expected.append(agent)
+                        if not agent_code:
+                            expected.append("export")
+                    self.assertEqual(events, expected + ["cleanup"])
+
+    def test_native_pi_image_arguments_follow_the_selected_model_and_tier(self):
+        from app.candidate_render import attach_pi_views
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = root / "shared.json"
+            catalog.write_text(json.dumps({"providers": {"gateway": {"models": [
+                {"id": "mixed"}, {"id": "text", "input": ["text"]},
+                {"id": "vision", "input": ["text", "image"]},
+            ]}}}))
+            config = {"pi_vision_tiers": {"gateway": {"mixed": ["medium", "high"], "text": ["high"]}}}
+            for model, tier, expected in (("mixed", "low", False), ("mixed", "high", True),
+                                          ("mixed", "medium", True), ("vision", "low", True),
+                                          ("text", "high", False)):
+                with self.subTest(model=model, tier=tier):
+                    runtime = root / f"{model}-{tier}"
+                    runtime.mkdir()
+                    args = ["-v", f"{catalog}:/home/builder/.pi/agent/models.json:ro"]
+                    argv = ["pi", "--provider", "gateway", "--model", model, "--thinking", tier, "--print", "prompt"]
+                    attach_pi_views(args, argv, runtime, config, VIEWS)
+                    self.assertEqual(argv[-1], "prompt")
+                    images = [arg for arg in argv if arg.startswith("@")]
+                    self.assertEqual(len(images), 4 if expected else 0)
+                    if model == "mixed" and expected:
+                        local = runtime / "models.json"
+                        self.assertEqual(local.stat().st_mode & 0o777, 0o600)
+                        self.assertIn(f"{local}:/home/builder/.pi/agent/models.json:ro", args)
+                        self.assertEqual(json.loads(local.read_text())["providers"]["gateway"]["models"][0]["input"],
+                                         ["text", "image"])
+                    self.assertEqual(json.loads(catalog.read_text())["providers"]["gateway"]["models"][0],
+                                     {"id": "mixed"})
+
+    def test_project_controls_stage_views_and_each_render_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project = root / "custom_project"
+            (project / "render").mkdir(parents=True)
+            (project / "render/render.py").touch()
+            install_tasks(project)
+            settings = json.loads((project / "tasks.json").read_text())
+            settings["from_stage"] = 4
+            settings["before_agent"]["render_previous"] = False
+            (project / "tasks.json").write_text(json.dumps(settings))
+            (project / "render/render.json").write_text('{"views":{"front":{},"roof":{}}}')
+            args = ["-v", f"{root}:/workspace:rw", "-v", f"{root}/unit:/data:ro",
+                    "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
+                    "-v", f"{project}/stage4.txt:/instructions/stage4.txt:ro", "image"]
+            self.assertIsNone(prepare_render([a.replace("stage4", "stage3") for a in args], root, "custom_project/c1"))
+            job = prepare_render(args.copy(), root, "custom_project/c1")
+            self.assertEqual(job.views, ("front", "roof"))
+            self.assertIsNone(job.review)
+            self.assertTrue(job.render_export)
+            settings["after_agent"]["render_export"] = False
+            (project / "tasks.json").write_text(json.dumps(settings))
+            self.assertIsNone(prepare_render(args.copy(), root, "custom_project/c1"))
+            settings["before_agent"]["render_previous"] = True
+            (project / "tasks.json").write_text(json.dumps(settings))
+            self.assertFalse(prepare_render(args, root, "custom_project/c1").render_export)
