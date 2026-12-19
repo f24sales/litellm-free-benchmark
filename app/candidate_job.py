@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from .candidate_render import prepare_render
 from .candidate_runner import ensure_runner
 
 
@@ -19,10 +20,13 @@ def main():
     podman = sys.argv[1]
     plan = json.load(sys.stdin)
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
+    render = prepare_render(plan[3])
     ensure_runner(podman, plan, cidfile=cidfile)
     container = cidfile.read_text().strip()
     try:
         code = subprocess.run(pi_command(podman, container, plan[4])).returncode
+        if code == 0 and render:
+            code = render.run(podman, container)
     finally:
         # Reap conmon before the user manager waits for the service cgroup.
         # ExecStopPost remains responsible if this process is interrupted.
