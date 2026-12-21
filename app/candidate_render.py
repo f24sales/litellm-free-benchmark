@@ -6,6 +6,7 @@ import re
 import subprocess
 
 from . import project_prompt
+from .gallery_publish import publish_pass
 from .candidate_runner import safe_id
 
 
@@ -105,8 +106,8 @@ def previous_build(project, candidate, relative, before):
             raise ValueError("Invalid run manifest path")
         record = json.loads(path.read_text())
         if record.get("candidate") == candidate and record.get("project") == project.name and record.get("finished"):
-            history.append((record["finished"], path.parent))
-    for _, run in sorted(history, reverse=True):
+            history.append((record["finished"], path.parent, record))
+    for _, run, record in sorted(history, reverse=True):
         folder = run / "files" / relative
         if folder.resolve() != folder:
             raise ValueError("Invalid run export path")
@@ -117,7 +118,7 @@ def previous_build(project, candidate, relative, before):
             blend = folder / name
             audit = folder / (blend.stem + "_audit.json")
             if audit.is_file() and not audit.is_symlink():
-                return blend, audit
+                return blend, audit, record
     return None
 
 
@@ -129,7 +130,11 @@ class RenderPass:
     before: dict
     views: tuple
     render_export: bool
+    owner: str
+    stage: str
+    model: str | None
     review: Path | None = None
+    previous: tuple | None = None
 
     def prepare_review(self, args, runtime, project, candidate, relative):
         source = previous_build(project, candidate, relative, self.before)
@@ -140,7 +145,8 @@ class RenderPass:
         staging = runtime / "preview"
         self.review.mkdir(mode=0o700)
         staging.mkdir(mode=0o700)
-        blend, audit = source
+        blend, audit, record = source
+        self.previous = (blend, record)
         print(f"Preparing {self.plot} review from {blend.name}", flush=True)
         args[-1:-1] = [
             "-v", f"{blend}:/instructions/previous.blend:ro",
@@ -162,6 +168,12 @@ class RenderPass:
             if source.is_symlink() or not source.is_file() or not source.stat().st_size:
                 raise RuntimeError(f"Missing preview for {view}")
             source.replace(self.review / source.name)
+        # Attribute the review to the source build, never to the incoming agent.
+        previous, record = self.previous
+        if previous.is_file():
+            publish_pass(self.owner, record.get("stage"), record.get("model"),
+                         self.host_export / previous.name,
+                         {v: self.review / (v + ".png") for v in self.views}, review=previous)
         print(f"{len(self.views)} review images ready for {self.plot}", flush=True)
         return 0
 
@@ -174,7 +186,12 @@ class RenderPass:
             raise RuntimeError("The build produced no new or changed Blender snapshot.")
         name = max(changed, key=lambda n: (current[n], n))
         print(f"Rendering {self.plot} from {name}", flush=True)
-        return self.blender(podman, container, str(self.export / name))
+        code = self.blender(podman, container, str(self.export / name))
+        if code == 0:
+            source = self.host_export / name
+            publish_pass(self.owner, self.stage, self.model, source,
+                         {v: source.with_name(f"{source.stem}_{v}.png") for v in self.views})
+        return code
 
     def blender(self, podman, container, snapshot, *options):
         return subprocess.run([
@@ -217,8 +234,11 @@ def prepare_render(args, runtime, owner, argv=None):
     views = tuple(safe_id(key) for key in json.loads((directory / "render.json").read_bytes())["views"])
     if not views:
         raise ValueError("No views configured for rendering")
+    model = next((value[11:] for value in args if value.startswith("VIBE_MODEL=")), None)
+    if argv and "--model" in argv:
+        model = argv[argv.index("--model") + 1]
     job = RenderPass(safe_id(mounts["/data"].name), export, host_export, snapshots(host_export),
-                     views, tasks["after_agent"]["render_export"])
+                     views, tasks["after_agent"]["render_export"], owner, stage, model)
     if tasks["before_agent"]["render_previous"]:
         project, _, candidate = owner.partition("/")
         if project != guide.parent.name:

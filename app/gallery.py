@@ -1,4 +1,4 @@
-"""Read complete, project-defined PNG sets from archived candidate runs."""
+"""Select complete project views from both standalone runs and published archives."""
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -92,17 +92,19 @@ def use_plan(config, stage):
 
 
 def latest(project, cand, config, stage=None):
-    if use_plan(config, stage):
+    plan = None
+    if config.get("floor_plan") is True:
         root = cache_folder(project.name, cand)
         try:
             info = json.loads((root / "plan.json").read_bytes())
             folder = root / safe_id(info["id"])
             image = folder / "plan.png"
             if folder.resolve() == folder and valid_png(image):
-                return describe(project, cand, folder, info, {"plan": "Ground plan"}, "live", {"plan": image})
+                plan = describe(project, cand, folder, info, {"plan": "Ground plan"}, "live", {"plan": image})
         except (OSError, KeyError, ValueError, TypeError):
             pass
-        return None
+        if use_plan(config, stage):
+            return plan
     result = archived(project, cand, config)
     root = cache_folder(project.name, cand)
     try:
@@ -112,10 +114,10 @@ def latest(project, cand, config, stage=None):
             return result
         images = {safe_id(k): folder / (k + ".png") for k in config["views"]}
         if images and folder.resolve() == folder and all(valid_png(p) for p in images.values()):
-            return describe(project, cand, folder, info, config["views"], "live", images)
+            return describe(project, cand, folder, info, config["views"], info.get("kind", "live"), images)
     except (OSError, KeyError, ValueError, TypeError):
         pass
-    return result
+    return result or plan
 
 
 def sets(name=None, cand=None):

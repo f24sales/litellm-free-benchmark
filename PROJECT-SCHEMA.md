@@ -114,6 +114,12 @@ complete run wins. Within a run, the highest natural filename wins.
 An optional `candidates/<candidate>/renderings/<run>/<view>.png` set
 overrides only the matching run, keeping its original outputs intact.
 
+The runner also publishes a complete local gallery immediately after a
+successful renderer exit, even for standalone API runs without a Git commit.
+A pre-run review is eligible only when its input matches the latest workspace
+scene. Full exports take precedence over a preview of the same snapshot.
+The last ground plan remains available until the first complete 3D set.
+
 The authenticated web app and MCP share the same gallery. Use
 `list_renderings` to discover available projects, candidates, views and
 revisions. `get_rendering` takes `name`, `cand`, `view` and an optional

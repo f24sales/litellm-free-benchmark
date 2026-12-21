@@ -160,3 +160,53 @@ def test_plan_polygon_formats():
     assert parts[0][2] == 200 and parts[0][1][0] == (90, 195)
     basis = {"floor_plan": {"footprint_poly_m": parts[0][1]}}
     assert geometry({"plot": plot, "design_basis": basis})[-1][0][2] == 200
+
+
+def test_direct_export_replaces_review_only_as_complete_set(project):
+    from app.gallery_publish import publish
+    archive(project, 1, complete("archived"))
+    shots = runner.ROOT / "work/workspace_a/shots"
+    source = shots / "direct.blend"
+    source.write_bytes(b"saved scene")
+    reference = project / "previous.blend"
+    reference.write_bytes(b"old scene")
+    images = {k: shots / f"direct_{k}.png" for k in ("east", "west")}
+    for file in images.values():
+        file.write_bytes(PNG)
+    def save(**kwargs):
+        return publish(project, "a", source, images, stage="stage2.txt", model="test", **kwargs)
+    assert not save(review=reference)
+    reference.write_bytes(source.read_bytes())
+    assert save(review=reference)
+    preview = gallery.list_renderings()[0]
+    assert preview["kind"] == "preview"
+    images["west"].write_bytes(PNG[:-1])
+    assert not save()
+    assert gallery.list_renderings()[0] == preview
+    images["west"].write_bytes(PNG)
+    assert save()
+    meta = gallery.list_renderings()[0]
+    assert (meta["stage"], meta["model"], meta["kind"]) == ("stage2.txt", "test", "export")
+    assert not save(review=reference)
+    assert gallery_job.status("example", "a")["status"] == "current"
+    source.write_bytes(b"changed")
+    os.utime(source, (1900000000, 1900000000))
+    assert gallery_job.status("example", "a")["status"] == "newer"
+    assert not save()
+    assert gallery.list_renderings()[0] == meta
+
+
+def test_plan_visible_until_first_complete_blender_set(project):
+    config = project / "gallery.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "floor_plan": True}))
+    root = gallery.cache_folder("example", "a")
+    (root / "job").mkdir(parents=True)
+    (root / "job/plan.png").write_bytes(PNG)
+    (root / "plan.json").write_text(json.dumps({
+        "id": "job", "stage": "stage0.txt", "finished": "2026-01-01T10:00:00+00:00"}))
+    assert gallery.get_rendering("example", "a", "plan") == PNG
+    assert gallery_job.status("example", "a")["status"] == "no_snapshot"
+    (runner.ROOT / "work/workspace_a/shots/new.blend").touch()
+    assert gallery_job.status("example", "a")["status"] == "newer"
+    archive(project, 2, complete("first"))
+    assert gallery.list_renderings()[0]["stage"] == "stage3.txt"

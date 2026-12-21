@@ -35,6 +35,7 @@
       cover.loading = "lazy"; cover.alt = ""; cover.src = imageURL(item, item.views[0]);
       const metadata = [item.stage?.replace(/^stage(\d+)\.txt$/, "Stage $1"),item.model].filter(Boolean);
       text.append(node("strong", item.cand), node("small", metadata.join(" · ") || item.name),
+        node("small", (item.kind === "export" ? "Export" : "Preview") + " · " + date(item)),
         node("b", item.views.length === 1 ? item.views[0].label + "  ↗" : item.views.length + " views  ↗"));
       button.append(cover, text);
     } else button.textContent = item.views.length ? "See rendering" : "Renderings";
@@ -46,7 +47,8 @@
     const items = await json("/api/renderings");
     if (id !== requestId) return;
     entries = new Map(items.map(item => [key(item),item]));
-    const sets = items.filter(item => item.views.length);
+    const sets = items.filter(item => item.views.length)
+      .sort((a,b) => Date.parse(b.finished) - Date.parse(a.finished));
     section.hidden = !sets.length;
     const projects = new Set(sets.map(item => item.name));
     byId("project").textContent = projects.size === 1 ? sets[0].name : "";
@@ -163,6 +165,10 @@
     if (Math.abs(dx) > Math.max(42,Math.abs(dy)*1.5)) show(index + (dx < 0 ? 1 : -1));
   }, {passive:true});
   slides.addEventListener("touchcancel", () => {touch = null;});
+  // Direct renders can finish before the loop or an agent changes state.
+  setInterval(() => {
+    if (!document.hidden && !dialog.open) document.dispatchEvent(new Event("gallery:refresh"));
+  }, 30000);
   document.addEventListener("gallery:refresh", () => refresh().catch(error => {
     section.hidden = false;
     byId("project").textContent = error.message;

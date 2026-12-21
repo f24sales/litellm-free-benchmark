@@ -62,8 +62,12 @@ def status(name, cand, start=False):
             return {"status": "no_snapshot", "revision": meta.get("revision")}
         stamp = source.stat().st_mtime_ns
         if meta:
-            if meta["kind"] == "live":
-                previous = json.loads((gallery.cache_folder(*key) / "latest.json").read_text())["source_ns"]
+            marker = gallery.cache_folder(*key) / "latest.json"
+            if meta["views"][0]["id"] == "plan":
+                previous = -1
+            elif (marker.exists() and next(iter(latest[1].values())).is_relative_to(marker.parent)):
+                saved = json.loads(marker.read_text())
+                previous = saved.get("snapshot_ns", saved["source_ns"]) if saved.get("snapshot", source.name) == source.name else -1
             else:
                 previous = int(datetime.fromisoformat(meta["finished"]).timestamp() * 1e9)
             if stamp <= previous:
