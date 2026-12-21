@@ -170,12 +170,16 @@ def run_log(cand=None, lines: int = 100):
     return {"candidate": latest.stem.rsplit("-", 1)[0], "log": latest.name, "lines": entries[-limit:]}
 
 
-def record_completion(proc, event):
+def record_completion(proc, event, context=None):
     code = proc.wait()
     detail = model_error(event.with_suffix(".log")) if code else None
     with event.open("a") as stream:
         stamp = datetime.now(timezone.utc).isoformat()
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
+
+    if code == 0 and context:
+        from .gallery_job import completed_plan
+        completed_plan(*context)
 
 
 def public_project(project):
@@ -347,7 +351,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
                                         stdout=logfile, stderr=subprocess.STDOUT)
         event = logpath.with_suffix(".event")
         event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
-        threading.Thread(target=record_completion, args=(proc, event), daemon=True).start()
+        context = (name, proj, c) if stage.name == "stage0.txt" else None
+        threading.Thread(target=record_completion, args=(proc, event, context), daemon=True).start()
         _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
                           "project": name, "stage": c.get("stage"),
                           "direct": direct,

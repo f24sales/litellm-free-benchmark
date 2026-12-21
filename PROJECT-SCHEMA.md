@@ -130,3 +130,16 @@ pass validation. On-demand images live under the runner data directory
 in `renderings/<project>/<candidate>/` and stay out of build commits.
 The preview worker allows one concurrent job with one CPU and up to 5 GiB
 of memory. It has no model credentials or network access.
+
+### Stage 0 ground plans
+
+Set `"floor_plan": true` in the project's `gallery.json` to draw a north-up
+PNG from the candidate's working `spec.json` after a successful Stage 0 pass.
+The regular gallery API and MCP tools expose the view as `plan`. Render now
+checks the content hash. Other stages keep the configured Blender views.
+The source is data only. No workspace scripts are executed by this renderer.
+
+Use `plot.centre_m` and `plot.size_m` (two numbers each), plus
+`ground_plan.volumes` with a name and a `polygon_global_m` array of east/north
+coordinate pairs in meters per volume. The drawing shows footprint extents,
+not interior measurements. Preview files stay in the local rendering cache.

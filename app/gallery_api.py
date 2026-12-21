@@ -32,7 +32,7 @@ def rendering(name: str, cand: str, view: str, revision: str | None = None):
 
 @router.get("/{name}/{cand}", responses={200: {"model": PreviewStatus}})
 def status(name: str, cand: str):
-    """Check whether the saved scene is newer than its renderings."""
+    """Check whether the saved scene or ground plan is newer than its renderings."""
     return call("render_status", name=name, cand=cand)
 
 
@@ -41,5 +41,5 @@ def status(name: str, cand: str):
     409: {"description": "Another preview is rendering"},
 })
 def refresh(name: str, cand: str):
-    """Render a new saved scene only. Check GET on this path until rendering finishes."""
+    """Render a new saved scene or ground plan only. Check GET on this path until rendering finishes."""
     return call("render_now", name=name, cand=cand)

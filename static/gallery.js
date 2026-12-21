@@ -35,7 +35,7 @@
       cover.loading = "lazy"; cover.alt = ""; cover.src = imageURL(item, item.views[0]);
       const metadata = [item.stage?.replace(/^stage(\d+)\.txt$/, "Stage $1"),item.model].filter(Boolean);
       text.append(node("strong", item.cand), node("small", metadata.join(" · ") || item.name),
-        node("b", item.views.length + " views  ↗"));
+        node("b", item.views.length === 1 ? item.views[0].label + "  ↗" : item.views.length + " views  ↗"));
       button.append(cover, text);
     } else button.textContent = item.views.length ? "See rendering" : "Renderings";
     button.onclick = () => open(entries.get(key(item)));
@@ -102,7 +102,7 @@
     const token = ++session;
     const item = current;
     if (!item?.can_refresh) return;
-    if (method === "POST") { byId("close").focus(); render.hidden = true; status.textContent = "Checking saved scene…"; }
+    if (method === "POST") { byId("close").focus(); render.hidden = true; status.textContent = "Checking saved files…"; }
     try {
       const info = await json(path(item),method);
       if (token !== session) return;
@@ -117,8 +117,8 @@
       status.classList.toggle("current",info.status === "current");
       status.classList.toggle("busy",busy);
       status.textContent = busy ? "Rendering…" : info.status === "current" ?
-        (method === "POST" ? "Already newest render" : "Newest") :
-        info.status === "no_snapshot" ? "No saved scene found" :
+        (method === "POST" ? info.message || "Already newest render" : "Newest") :
+        info.status === "no_snapshot" ? (info.message || "No saved scene found") :
         info.error || (current.finished ? "From " + date(current) : "Saved scene available");
       byId("time").hidden = info.status === "newer" && !info.error;
     } catch (error) {
@@ -130,7 +130,7 @@
   }
   function open(item) {
     if (!item) return;
-    status.className = ""; status.textContent = item.can_refresh ? "Checking saved scene…" : "";
+    status.className = ""; status.textContent = item.can_refresh ? "Checking saved files…" : "";
     render.hidden = true; byId("time").hidden = false;
     dialog.showModal();
     populate(item);

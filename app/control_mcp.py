@@ -20,8 +20,8 @@ def tool(name, description, properties, required):
 TEXT = {"type": "string"}
 TARGET = {"name": TEXT, "cand": TEXT}
 TOOLS = [
-    tool("render_status", "Check for a newer saved scene or a running preview.", TARGET, ["name", "cand"]),
-    tool("render_now", "Start a preview only for a newer saved scene. Check render_status for completion.", TARGET, ["name", "cand"]),
+    tool("render_status", "Check for a newer saved scene or ground plan or a running preview.", TARGET, ["name", "cand"]),
+    tool("render_now", "Start a preview only for a newer saved scene or ground plan. Check render_status for completion.", TARGET, ["name", "cand"]),
     tool("list_renderings", "List latest complete galleries, with view IDs and revisions. Filter by project name or candidate.", TARGET, []),
     tool("get_rendering", "View one PNG from list_renderings. Pass its revision to keep a set consistent.",
          {**TARGET, "view": TEXT, "revision": TEXT}, ["name", "cand", "view"]),

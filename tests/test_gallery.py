@@ -116,3 +116,47 @@ def test_binary_rpc_and_mcp(project, monkeypatch, tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_stage_zero_plan_scoped_cached_and_shared(project):
+    config = project / "gallery.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "floor_plan": True}))
+    selected = project / "project.json"
+    data = json.loads(selected.read_text())
+    data["candidates"][0]["stage"] = 0
+    selected.write_text(json.dumps(data))
+    workspace = runner.ROOT / "work/workspace_a"
+    archive(project, 1, complete("earlier"))
+    (workspace / "shots/old.blend").touch()
+    spec = workspace / "spec.json"
+    spec.write_text(json.dumps({"plot": {"centre_m": [100, 200], "size_m": [100, 100]},
+                               "ground_plan": {"volumes": [{"name": "Hall", "footprint": {
+                                   "x_min": 85, "x_max": 115, "y_min": 170, "y_max": 230}}]}}))
+    with patch.object(gallery_job.subprocess, "run", side_effect=AssertionError):
+        assert gallery_job.status("example", "a")["status"] == "newer"
+        proj = runner.load_project("example")
+        gallery_job.completed_plan("example", proj, proj["candidates"][0])
+        meta = gallery.list_renderings()[0]
+        assert meta["views"] == [{"id": "plan", "label": "Ground plan"}]
+        assert gallery.get_rendering("example", "a", "plan").startswith(gallery.PNG)
+        spec.touch()
+        assert gallery_job.render_now("example", "a")["revision"] == meta["revision"]
+        spec.write_text(spec.read_text().replace("Hall", "Library"))
+        assert gallery_job.status("example", "a")["status"] == "newer"
+        assert gallery_job.render_now("example", "a")["revision"] != meta["revision"]
+        spec.unlink()
+        spec.symlink_to(selected)
+        assert gallery_job.render_now("example", "a")["status"] == "no_snapshot"
+    data["candidates"][0]["stage"] = 1
+    selected.write_text(json.dumps(data))
+    assert gallery.list_renderings()[0]["views"][0]["id"] == "west"
+
+
+def test_plan_polygon_formats():
+    from app.floor_plan import geometry
+    plot = {"centre_m": [100, 200], "size_m": [100, 100]}
+    points = [[-10, -5], [10, -5], [10, 5], [-10, 5], [-10, -5]]
+    _, _, _, _, _, parts = geometry({"plot": plot, "footprint": {"volumes": [{"polygon_local_m": points}]}})
+    assert parts[0][2] == 200 and parts[0][1][0] == (90, 195)
+    basis = {"floor_plan": {"footprint_poly_m": parts[0][1]}}
+    assert geometry({"plot": plot, "design_basis": basis})[-1][0][2] == 200

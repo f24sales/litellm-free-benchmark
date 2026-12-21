@@ -87,7 +87,22 @@ def cache_folder(name, cand):
     return path
 
 
-def latest(project, cand, config):
+def use_plan(config, stage):
+    return stage == 0 and config.get("floor_plan") is True
+
+
+def latest(project, cand, config, stage=None):
+    if use_plan(config, stage):
+        root = cache_folder(project.name, cand)
+        try:
+            info = json.loads((root / "plan.json").read_bytes())
+            folder = root / safe_id(info["id"])
+            image = folder / "plan.png"
+            if folder.resolve() == folder and valid_png(image):
+                return describe(project, cand, folder, info, {"plan": "Ground plan"}, "live", {"plan": image})
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
+        return None
     result = archived(project, cand, config)
     root = cache_folder(project.name, cand)
     try:
@@ -123,7 +138,7 @@ def sets(name=None, cand=None):
             if cand is not None and cand != candidate["name"]:
                 continue
             try:
-                result = latest(root, candidate["name"], config)
+                result = latest(root, candidate["name"], config, candidate.get("stage"))
                 if result:
                     result[0]["can_refresh"] = config.get("render_now") is True
                     yield result

@@ -1,5 +1,8 @@
-"""One isolated Blender preview at a time, independent of agent containers."""
+"""Isolated Blender previews and lightweight working-plan previews."""
 from datetime import datetime, timezone
+from hashlib import sha256
+import os
+import stat
 import json
 import logging
 from pathlib import Path
@@ -14,6 +17,7 @@ from fastapi import HTTPException
 from . import gallery, project_prompt, runner
 from .candidate_runner import area_path, child, safe_id
 
+_plan_lock = threading.Lock()
 _lock = threading.Lock()
 _active = None
 _errors = {}
@@ -29,6 +33,8 @@ def _inputs(name, cand):
     config = json.loads(config_path.read_bytes())
     if config.get("render_now") is not True:
         raise HTTPException(403, "Manual rendering is disabled")
+    if gallery.use_plan(config, candidate.get("stage")):
+        return project, candidate, config, None
     stage = f"stage{candidate.get('stage', 0)}.txt"
     directory = Path(project_prompt.render(config["directory"], stage, project_prompt.read_env(root)))
     workspace = child(project["roots"]["workspace"], candidate["workspace"])
@@ -45,6 +51,8 @@ def status(name, cand, start=False):
     key = (name, cand)
     project, candidate, config, source = _inputs(name, cand)
     root = runner.PROJECTS / name
+    if gallery.use_plan(config, candidate.get("stage")):
+        return plan_status(name, project, candidate, config, start)
     with _lock:
         if _active == key:
             return {"status": "rendering"}
@@ -147,3 +155,69 @@ def render(key, project, candidate, config, source, stamp):
         (base / "latest.json").replace(marker)
         if old and old != job and len(old) == 32 and all(c in "0123456789abcdef" for c in old):
             shutil.rmtree(root / old, ignore_errors=True)
+
+
+def completed_plan(name, project, candidate):
+    """Use the stage snapshot taken at launch, even if next-run settings changed."""
+    path = runner.PROJECTS / name / "gallery.json"
+    try:
+        if path.is_file() and not path.is_symlink():
+            config = json.loads(path.read_bytes())
+            if gallery.use_plan(config, candidate.get("stage")):
+                result = plan_status(name, project, candidate, config, True)
+                if result["status"] == "no_snapshot":
+                    logging.warning("No ground plan for %s/%s", name, candidate["name"])
+    except Exception:
+        logging.exception("Could not preview completed ground plan for %s", name)
+
+
+def plan_status(name, project, candidate, config, start):
+    """Read only the candidate's working spec. No Blender job or agent is needed."""
+    from .floor_plan import draw
+
+    cand = candidate["name"]
+    workspace = child(project["roots"]["workspace"], candidate["workspace"])
+    root = gallery.cache_folder(name, cand)
+    marker = root / "plan.json"
+    with _plan_lock:
+        latest = gallery.latest(runner.PROJECTS / name, cand, config, 0)
+        missing = {"status": "no_snapshot", "message": "No usable footprint in spec.json yet."}
+        if latest:
+            missing["revision"] = latest[0]["revision"]
+        try:
+            with os.fdopen(os.open(workspace / "spec.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return missing
+                data = stream.read(2_000_001)
+            if len(data) > 2_000_000:
+                return missing
+        except OSError:
+            return missing
+        digest = sha256(data).hexdigest()
+        old = json.loads(marker.read_bytes()) if latest else {}
+        if old.get("digest") == digest:
+            return {"status": "current", "message": "Already newest render", "revision": latest[0]["revision"]}
+        if not start:
+            return {"status": "newer", "revision": missing.get("revision")}
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        job = uuid4().hex
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            base = Path(tmp)
+            output = base / "output"
+            output.mkdir()
+            try:
+                draw(json.loads(data), cand, output / "plan.png")
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError, OverflowError, RecursionError):
+                return missing
+            info = {"id": job, "digest": digest, "stage": "stage0.txt",
+                    "finished": datetime.now(timezone.utc).isoformat()}
+            (base / "plan.json").write_text(json.dumps(info))
+            output.rename(root / job)
+            (base / "plan.json").replace(marker)
+        if latest:
+            previous = latest[1]["plan"]
+            if len(previous.parent.name) == 32:
+                previous.unlink(missing_ok=True)
+                previous.parent.rmdir()
+        revision = gallery.latest(runner.PROJECTS / name, cand, config, 0)[0]["revision"]
+        return {"status": "current", "revision": revision, "message": "Ground plan updated"}
