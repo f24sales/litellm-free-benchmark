@@ -150,6 +150,7 @@ def projects():
 
 @api.put("/api/projects/{name}/candidates/{cand}/stage-plan", tags=["Projects"])
 def set_stage_plan(name: str, cand: str, body: StagePlan):
+    """Replace submitted stage rows only. Use removed_stages for explicit deletions."""
     return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
 
 

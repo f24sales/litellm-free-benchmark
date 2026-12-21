@@ -86,3 +86,58 @@ def test_direct_cancel_is_scoped(monkeypatch):
     assert not called
     loops.cancel("direct", "direct", URL)
     assert called == [("plot_01", item["log"], True)]
+
+
+def test_partial_stage_plan_http_and_mcp(tmp_path, monkeypatch):
+    from app import broker
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "PROJECTS", tmp_path / "projects")
+    monkeypatch.setattr(main, "call", lambda action, **args: broker.set_stage_plan(**args))
+    monkeypatch.setattr(main, "BEARER", "example")
+    source = runner.PROJECTS / "demo" / "project.json"
+    profile = tmp_path / "custom/demo/podman.json"
+    models = tmp_path / "models.json"
+    for folder in (source.parent, profile.parent, tmp_path / "stages", tmp_path / "pi-env"):
+        folder.mkdir(parents=True)
+    for n in range(3):
+        (tmp_path / f"stages/stage{n}.txt").write_text("Prompt")
+    (tmp_path / "pi-env/plot_02.env").write_text("PI_PROVIDER_ALIAS=example\n")
+    profile.write_text(json.dumps({"plot_02": {"models": str(models)}}))
+    models.write_text(json.dumps({"providers": {"example": {"models": [{"id": "nemotron"}]}}}))
+    other = dict(name="plot_01", stage=2, model="other")
+    plot = dict(name="plot_02", stage=1, model="nemotron", stage_model={"0": "retired"})
+    source.write_text(json.dumps(dict(name="demo", roots={"workspace": str(tmp_path)},
+                                      stages_dir="stages", candidates=[other, plot])))
+    client = TestClient(main.app)
+    client.cookies.set("orchestrator_bearer", "example")
+    url = "/api/projects/demo/candidates/plot_02/stage-plan"
+    edit = {"stages": {"1": {"model": "nemotron", "thinking": "medium"}}, "starting_stage": 1}
+    assert client.put(url, json=edit).status_code == 200
+    project = json.loads(source.read_text())
+    assert project["candidates"][0] == other
+    saved = project["candidates"][1]
+    assert saved["stage_model"] == {"0": "retired", "1": "nemotron"}
+    assert saved["stage_platform"] == {"1": "pi"}
+
+    # A future stage may reference a model that has since left the catalog.
+    for field, value in (("model", "retired"), ("thinking", "high"), ("platform", "pi"), ("access", "litellm_api")):
+        saved["stage_" + field]["2"] = value
+    source.write_text(json.dumps(project))
+    reply = mcp("set_stage_plan", name="demo", cand="plot_02", stages={"1": {"model": None}})
+    assert not reply["result"].get("isError")
+    updated = json.loads(source.read_text())["candidates"][1]
+    assert updated["stage_model"] == {"0": "retired", "2": "retired"}
+    assert updated["stage_thinking"] == {"2": "high"}
+    assert updated["stage_platform"] == saved["stage_platform"]
+    assert updated["stage_access"] == saved["stage_access"]
+
+    before = source.read_bytes()
+    assert client.put(url, json=dict(edit, removed_stages=[1])).status_code == 409
+    assert client.put(url, json=dict(edit, starting_stage=9)).status_code == 400
+    assert client.put(url, json={"stages": {"1": {"model": "retired"}}}).status_code == 400
+    assert source.read_bytes() == before
+    assert client.put(url, json=dict(edit, removed_stages=[2])).status_code == 200
+    updated = json.loads(source.read_text())["candidates"][1]
+    assert updated["excluded_stages"] == [2]
+    assert all("2" not in values for key, values in updated.items() if key.startswith("stage_"))

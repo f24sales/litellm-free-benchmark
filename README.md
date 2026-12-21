@@ -75,7 +75,11 @@ loop is finished. Match launches by `log_url`. Activity is sanitized and
 sampled every two seconds. A direct launch has no loop or automatic Git step.
 
 Use the existing stage and stage-plan endpoints (MCP `set_stage`,
-`set_stage_plan`) for future launches. For active loops use `change_mode`,
+`set_stage_plan`) for future launches. Send only the stage rows you want to replace.
+For example, `{"starting_stage":1,"stages":{"1":{"model":"nemotron","thinking":"medium"}}}`
+leaves other stages untouched, even if another candidate uses Stage 2.
+Omitted fields within a submitted row use defaults. Delete stages explicitly
+with `removed_stages`. For active loops use `change_mode`,
 `set_runtime` (preview first, then supply the result as `expected`), or
 `cancel`. The same operations are available through the dashboard and HTTP.
 To cancel a standalone job with `can_cancel_direct: true`, pass `scope` and

@@ -245,6 +245,9 @@ async function openStagePlan(project, candidate) {
     const controls = [];
     const stages = candidateStages(project, candidate);
     const original = new Set(stages);
+    function choice(c) {
+      return {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null};
+    }
     function addStage(stage, previous) {
       const field = document.createElement("fieldset"), legend = document.createElement("legend");
       field.dataset.stage = String(stage);
@@ -319,7 +322,9 @@ async function openStagePlan(project, candidate) {
       platform.onchange = () => { refreshAccess(access.value); access.onchange(); };
       const pos = stages.indexOf(stage);
       rows.insertBefore(field, rows.children[pos] || null);
-      controls.splice(pos, 0, {stage, platform, access, model, thinking});
+      const control = {stage, platform, access, model, thinking};
+      control.initial = previous ? null : JSON.stringify(choice(control));
+      controls.splice(pos, 0, control);
     }
     for (const stage of stages) addStage(stage);
     let index = stages.indexOf(candidate.stage);
@@ -344,10 +349,15 @@ async function openStagePlan(project, candidate) {
     stepper();
     save.disabled = false;
     if (state.status === "running" || isDirect(project.name, candidate.name)) error.textContent = "Changes apply when this candidate next starts.";
-    el("stage-plan-form").onsubmit = async event => {
+    const form = el("stage-plan-form");
+    // Unused stages can reference retired models. Only validate rows being saved.
+    form.noValidate = true;
+    form.onsubmit = async event => {
       event.preventDefault();
+      const changes = controls.filter(c => c.stage === stages[index] || JSON.stringify(choice(c)) !== c.initial);
+      if (changes.some(c => !c.model.reportValidity())) return;
       save.disabled = true;
-      const settings = Object.fromEntries(controls.map(c => [c.stage, {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null}]));
+      const settings = Object.fromEntries(changes.map(c => [c.stage, choice(c)]));
       try {
         const removed = [...original].filter(n => !stages.includes(n));
         await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages:settings, starting_stage:stages[index], ...(removed.length ? {removed_stages:removed} : {})});

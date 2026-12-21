@@ -68,7 +68,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
                     floor = max(floor, int(number))
         if any(stage <= floor for stage in removed):
             raise HTTPException(409, f"Stages through {floor} are protected")
-        if removed & plan.keys() or existing - removed - plan.keys() or any(stage < 0 for stage in plan):
+        if removed & plan.keys() or any(stage < 0 for stage in plan):
             raise HTTPException(409, "Reload the available stages")
         for row in plan.values():
             validate_access(profiles[cand], provider, row.platform, row.access, row.model or default, row.thinking)
@@ -78,13 +78,21 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
         if candidate is None:
             raise HTTPException(404, "Unknown project candidate")
         candidate["excluded_stages"] = sorted(((excluded | removed) - plan.keys()) & available)
-        if (current.get("stage") if starting_stage is None else starting_stage) not in plan:
+        selected = current.get("stage") if starting_stage is None else starting_stage
+        if selected not in (existing | plan.keys()) - removed:
             raise HTTPException(400, "Select an available starting stage")
         if starting_stage is not None:
             candidate["starting_stage"] = starting_stage
+        # Replace submitted rows only. A null value restores the candidate default.
+        touched = {str(n) for n in plan.keys() | removed}
         for field in ("model", "thinking", "platform", "access"):
-            candidate["stage_" + field] = {str(n): getattr(row, field) for n, row in plan.items()
-                                           if getattr(row, field) is not None}
+            values = candidate.setdefault("stage_" + field, {})
+            for key in touched:
+                values.pop(key, None)
+            for n, row in plan.items():
+                value = getattr(row, field)
+                if value is not None:
+                    values[str(n)] = value
         plot_setup.write_json(source, raw)
         return runner.public_project(runner.load_project(name))
 
