@@ -18,8 +18,8 @@ def snapshots(folder):
     return files
 
 
-def attach_pi_views(args, argv, runtime, config, views):
-    """Use native Pi attachments only for a vision-capable selection."""
+def configure_pi_vision(args, argv, runtime, config, views):
+    """Enable image tools independently of automatic prompt attachments."""
     if argv[:1] != ["pi"] or "--provider" not in argv or "--model" not in argv:
         return
     provider = argv[argv.index("--provider") + 1]
@@ -44,7 +44,7 @@ def attach_pi_views(args, argv, runtime, config, views):
             overlay.write_text(json.dumps(catalog))
             overlay.chmod(0o600)
             args[index] = f"{overlay}{target}"
-    if "image" in entry.get("input", []):
+    if "pi" in config.get("attach_images", []) and "image" in entry.get("input", []):
         argv[-1:-1] = [f"@/review/{view}.png" for view in views]
 
 
@@ -66,8 +66,8 @@ def configure_review(project, args, argv, runtime, config, views, stage):
     argv[-1] += "\n\n" + prompt.strip()
     if vibe:
         argv.append("--review")
-    elif "pi" in agents:
-        attach_pi_views(args, argv, runtime, config, views)
+    elif "pi" in agents or config.get("pi_vision_tiers"):
+        configure_pi_vision(args, argv, runtime, config, views)
 
 
 def read_tasks(project, stage):

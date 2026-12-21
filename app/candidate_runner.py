@@ -3,7 +3,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from uuid import UUID, uuid5, NAMESPACE_URL
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 import json
 import re
 import shlex
@@ -56,6 +56,16 @@ def stage_files(project):
 
 
 PI_HOME = "/home/builder/.pi"
+PI_RUN_SESSION = "/run/benchmark-session"
+
+
+def session_mode(project):
+    mode = project.get("session_mode", "persistent")
+    if mode not in ("persistent", "ephemeral"):
+        raise HTTPException(409, "Expected persistent or ephemeral session_mode")
+    if mode == "ephemeral" and project.get("remove_container_after_run") is not True:
+        raise HTTPException(409, "Ephemeral sessions require remove_container_after_run")
+    return mode
 
 
 def initialize_session(root, project, candidate, podman):
@@ -239,7 +249,9 @@ def prepare(root, project, candidate, *, scheme=False):
     if profile["workspace"] != str(workspace):
         raise HTTPException(409, "Workspace differs from the installed candidate profile")
     catalog = Path(profile["models"])
-    if volume := candidate.get("session_volume"):
+    ephemeral = session_mode(project) == "ephemeral"
+    volume = None if ephemeral else candidate.get("session_volume")
+    if volume:
         if safe_id(volume) != f"{project['name']}_{name}":
             raise HTTPException(409, "Unexpected candidate session volume")
         args.extend(["-v", f"{volume}:{PI_HOME}:nocopy"])
@@ -256,13 +268,17 @@ def prepare(root, project, candidate, *, scheme=False):
         if not image:
             raise HTTPException(409, "No Vibe image installed for this profile")
         volume_name = safe_id(project["name"]) + "_" + name + "_vibe"
-        session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
+        if ephemeral:
+            session = str(uuid4())
+        else:
+            session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
         if oauth:
             provider = oauth["models"][model]
             args.extend(["-e", "BENCHMARK_VIBE_OAUTH=1",
                          "-v", f"{safe_id(oauth['volume'])}:/home/builder/.vibe:nocopy",
-                         "-v", f"{oauth['config']}:/home/builder/.vibe/config.toml:ro",
-                         "-v", f"{oauth['sessions']}:/home/builder/.vibe/logs/session:rw"])
+                         "-v", f"{oauth['config']}:/home/builder/.vibe/config.toml:ro"])
+            if not ephemeral:
+                args.extend(["-v", f"{oauth['sessions']}:/home/builder/.vibe/logs/session:rw"])
         else:
             args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider,
                          "-v", f"{volume_name}:/home/builder/.vibe:nocopy"])
@@ -277,6 +293,9 @@ def prepare(root, project, candidate, *, scheme=False):
     digest = hashlib.sha256(json.dumps([args, instruction_files, stat.st_dev, stat.st_ino, stage.stat().st_ino,
                                      helper.stat().st_ino if helper.is_file() else None]).encode()
                             + env.read_bytes()).hexdigest()
+    if ephemeral:
+        # A stopped container would still point at the previous job's mounts.
+        digest = uuid4().hex
     if scheme:
         prompt = prompt.rstrip() + "\n\n" + SCHEME_PROMPT
     argv = shlex.split(project["exec_command"])
@@ -293,10 +312,14 @@ def prepare(root, project, candidate, *, scheme=False):
             if effort not in ("off", "minimal", "low", "medium", "high", "xhigh", "max"):
                 raise HTTPException(409, "Unsupported Pi thinking level")
             argv.extend(["--thinking", effort])
-        if volume:
+        if ephemeral:
+            argv.extend(["--session-dir", PI_RUN_SESSION])
+        elif volume:
             argv.extend(["--session-dir", PI_HOME + "/sessions", "--continue", "--name", "default"])
         argv.extend(["--print", prompt])
     else:
+        if ephemeral:
+            raise HTTPException(409, "Ephemeral sessions require a managed agent command")
         argv = [arg.replace("%stage_txt%", prompt) for arg in argv]
     return container, owner, digest, args, argv, stage
 

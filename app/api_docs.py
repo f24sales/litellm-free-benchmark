@@ -54,6 +54,7 @@ class Candidate(Message):
 
 class Project(Message):
     name: str
+    session_mode: Literal["persistent", "ephemeral"]
     has_prompt: bool
     stages: list[int]
     candidates: list[Candidate]

@@ -128,7 +128,7 @@ class CandidateRenderTest(unittest.TestCase):
                     self.assertEqual(events, expected + ["cleanup"])
 
     def test_native_pi_image_arguments_follow_the_selected_model_and_tier(self):
-        from app.candidate_render import attach_pi_views
+        from app.candidate_render import configure_pi_vision
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             catalog = root / "shared.json"
@@ -136,7 +136,7 @@ class CandidateRenderTest(unittest.TestCase):
                 {"id": "mixed"}, {"id": "text", "input": ["text"]},
                 {"id": "vision", "input": ["text", "image"]},
             ]}}}))
-            config = {"pi_vision_tiers": {"gateway": {"mixed": ["medium", "high"], "text": ["high"]}}}
+            config = {"attach_images": ["pi"], "pi_vision_tiers": {"gateway": {"mixed": ["medium", "high"], "text": ["high"]}}}
             for model, tier, expected in (("mixed", "low", False), ("mixed", "high", True),
                                           ("mixed", "medium", True), ("vision", "low", True),
                                           ("text", "high", False)):
@@ -145,7 +145,7 @@ class CandidateRenderTest(unittest.TestCase):
                     runtime.mkdir()
                     args = ["-v", f"{catalog}:/home/builder/.pi/agent/models.json:ro"]
                     argv = ["pi", "--provider", "gateway", "--model", model, "--thinking", tier, "--print", "prompt"]
-                    attach_pi_views(args, argv, runtime, config, VIEWS)
+                    configure_pi_vision(args, argv, runtime, config, VIEWS)
                     self.assertEqual(argv[-1], "prompt")
                     images = [arg for arg in argv if arg.startswith("@")]
                     self.assertEqual(len(images), 4 if expected else 0)

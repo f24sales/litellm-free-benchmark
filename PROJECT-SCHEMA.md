@@ -43,7 +43,20 @@ Fields:
 - `candidates[].model` (string): LiteLLM route for this candidate
 - `candidates[].workspace` (path): below `roots.workspace`
 
-Set a Pi candidate's `session_volume` to `<project_name>_<candidate_name>`
+Set `"session_mode": "ephemeral"` in the private `project.json` with
+`"remove_container_after_run": true` for fresh context on each launch.
+The runner ignores stored session IDs and volumes for history. Pi and Vibe
+write their live journal in the transient service directory. Systemd removes
+it when the job ends, including cancellation. Workspace files, credentials,
+existing histories and the dashboard's sanitized activity log are separate.
+The default `"persistent"` keeps the existing profile behavior.
+
+In the project's `tasks.json`, set `agent.attach_images` to `[]` to send
+only the local read-only PNG paths through `$REVIEW_IMAGES`. Agents can
+open them with a tool during the run. The optional `pi_vision_tiers` map
+still applies. Include `"pi"` or `"vibe"` in the list for automatic attachments.
+
+In persistent mode, set a Pi candidate's `session_volume` to `<project_name>_<candidate_name>`
 to continue its session named `default` across turns and stages. The runner
 creates a Podman named volume backed by `data/pi-sessions/<volume>/` and
 mounts it at `/home/builder/.pi`. The existing agent profile and model

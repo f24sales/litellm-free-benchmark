@@ -114,11 +114,23 @@ class Activity:
                     continue
 
 
+def run_session(profile):
+    """Locate a disposable job's temporary journal without exposing a host path."""
+    name = profile.get("name", "")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
+        return None
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    directory = runtime / ("benchmark-pi-" + name) / "session"
+    return directory if directory.is_dir() and not directory.is_symlink() else None
+
+
 def session_for(state, started, activity):
     project, candidate, stage = (state[k] for k in ("project", "candidate", "stage"))
     if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", s) for s in (project, candidate)) or not re.fullmatch(r"stage\d+\.txt", stage):
         return None
-    sessions = ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
+    profiles = ROOT / "custom" / project / "podman.json"
+    profile = json.loads(profiles.read_bytes()).get(candidate, {}) if profiles.is_file() else {}
+    sessions = run_session(profile) or ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
     if sessions.is_dir():
         for path in sessions.glob("*.jsonl"):
             # Filesystem timestamps can be rounded below the first event time.
@@ -134,9 +146,7 @@ def session_for(state, started, activity):
                         activity.offset = stream.tell()
                         return path
         return None
-    profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
-    profile = profiles[candidate]
-    mount = next((v.split(":")[0] for v in profile["options"]
+    mount = next((v.split(":")[0] for v in profile.get("options", [])
                   if isinstance(v, str) and v.split(":")[1:2] == ["/home/builder/.pi/agent"]), None)
     if not mount or not Path(mount).is_absolute():
         return None
@@ -228,6 +238,11 @@ def vibe_journal(state, started):
         return None
     profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
     profile = profiles[candidate]
+    temporary = run_session(profile)
+    if temporary:
+        journals = [path for path in temporary.glob("unified/*/journal")
+                    if path.is_dir() and path.resolve().is_relative_to(temporary.resolve())]
+        return journals[0] if len(journals) == 1 else None
     volume = f"{project}_{candidate}_vibe"
     session = str(UUID(profile["vibe_session"]) if profile.get("vibe_session") else uuid5(NAMESPACE_URL, volume))
     volumes = Path(os.environ.get("BENCHMARK_PODMAN_VOLUMES", Path.home() / ".local/share/containers/storage/volumes"))

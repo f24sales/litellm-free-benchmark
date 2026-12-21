@@ -6,7 +6,15 @@ import subprocess
 import sys
 
 from .candidate_render import prepare_render
-from .candidate_runner import ensure_runner
+from .candidate_runner import PI_RUN_SESSION, ensure_runner
+
+
+def mount_run_session(plan, runtime):
+    """Keep live journals only for the lifetime of the transient systemd unit."""
+    directory = runtime / "session"
+    directory.mkdir(mode=0o700)
+    target = PI_RUN_SESSION if plan[4][0] == "pi" else "/home/builder/.vibe/logs/session"
+    plan[3][-1:-1] = ["-v", f"{directory}:{target}:rw"]
 
 
 def pi_command(podman, container, argv):
@@ -20,6 +28,8 @@ def main():
     podman = sys.argv[1]
     plan = json.load(sys.stdin)
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
+    if sys.argv[2:] == ["--ephemeral"]:
+        mount_run_session(plan, cidfile.parent)
     render = prepare_render(plan[3], cidfile.parent, plan[1], plan[4])
     ensure_runner(podman, plan, cidfile=cidfile)
     container = cidfile.read_text().strip()

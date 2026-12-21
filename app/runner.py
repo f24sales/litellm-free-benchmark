@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, stage_files
+from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, session_mode, stage_files
 from .candidate_job import pi_command
 from .run_map import launch_settings
 
@@ -68,7 +68,7 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
-                    if k == "remove_container_after_run":
+                    if k in ("remove_container_after_run", "session_mode"):
                         continue  # The private project owns its lifecycle policy.
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
@@ -179,7 +179,8 @@ def record_completion(proc, event):
 
 
 def public_project(project):
-    return {"name": project["name"], "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
+    return {"name": project["name"], "session_mode": session_mode(project),
+            "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
         {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
@@ -225,7 +226,7 @@ def configure_candidate(name, cand, stage=None, reset=False):
             raise HTTPException(409, "Wait for the current run to finish before resetting a session")
         if reset:
             volume = f"{name}_{cand}"
-            if candidate.get("session_volume") != volume:
+            if session_mode(project) == "ephemeral" or candidate.get("session_volume") != volume:
                 raise HTTPException(409, "No managed session")
             sessions = ROOT / "data/pi-sessions" / volume / "sessions"
             sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -280,7 +281,7 @@ def stop_candidate(cand, log, *, direct=False):
         raise HTTPException(502, "Could not stop the candidate container")
 
 
-def launch_disposable(plan, logfile):
+def launch_disposable(plan, logfile, *, ephemeral=False):
     # The user manager owns cleanup even if the web API or broker restarts.
     unit = "benchmark-pi-" + safe_id(plan[0])
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
@@ -293,6 +294,8 @@ def launch_disposable(plan, logfile):
         "--property", f"ExecStopPost={PODMAN} rm --ignore --force --cidfile={cidfile}",
         "--", sys.executable, "-m", "app.candidate_job", PODMAN,
     ]
+    if ephemeral:
+        command.append("--ephemeral")
     # The prompt goes to the job on stdin, outside the unit definition.
     with tempfile.TemporaryFile() as payload:
         payload.write(json.dumps(plan[:5]).encode())
@@ -328,7 +331,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
                     "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
-        if c.get("session_volume"):
+        ephemeral = session_mode(proj) == "ephemeral"
+        if not ephemeral and c.get("session_volume"):
             initialize_session(ROOT, proj, c, PODMAN)
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
@@ -336,7 +340,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
             raise HTTPException(409, "Wait one second before restarting this candidate")
         with open(logpath, "ab") as logfile:
             if remove:
-                proc = launch_disposable(plan, logfile)
+                proc = launch_disposable(plan, logfile, ephemeral=ephemeral)
             else:
                 ensure_runner(PODMAN, plan)
                 proc = subprocess.Popen(pi_command(PODMAN, container, argv),
