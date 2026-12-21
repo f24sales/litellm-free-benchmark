@@ -56,7 +56,7 @@ def stage_files(project):
 
 
 PI_HOME = "/home/builder/.pi"
-PI_RUN_SESSION = "/run/benchmark-session"
+RUN_SESSION = "/tmp/benchmark-session"
 
 
 def session_mode(project):
@@ -270,6 +270,7 @@ def prepare(root, project, candidate, *, scheme=False):
         volume_name = safe_id(project["name"]) + "_" + name + "_vibe"
         if ephemeral:
             session = str(uuid4())
+            args.extend(["-e", "VIBE_SESSION_LOGGING__SAVE_DIR=" + RUN_SESSION])
         else:
             session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
         if oauth:
@@ -280,8 +281,9 @@ def prepare(root, project, candidate, *, scheme=False):
             if not ephemeral:
                 args.extend(["-v", f"{oauth['sessions']}:/home/builder/.vibe/logs/session:rw"])
         else:
-            args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider,
-                         "-v", f"{volume_name}:/home/builder/.vibe:nocopy"])
+            args.extend(["-e", "VIBE_MODEL=" + model, "-e", "VIBE_PROVIDER_ALIAS=" + provider])
+            if not ephemeral:
+                args.extend(["-v", f"{volume_name}:/home/builder/.vibe:nocopy"])
         args.extend([
                      "-v", f"{root}/app/vibe_stage.py:/usr/local/lib/benchmark-vibe-stage.py:ro"])
         # Podman creates a fresh named volume owned by root. The provisioned
@@ -313,7 +315,7 @@ def prepare(root, project, candidate, *, scheme=False):
                 raise HTTPException(409, "Unsupported Pi thinking level")
             argv.extend(["--thinking", effort])
         if ephemeral:
-            argv.extend(["--session-dir", PI_RUN_SESSION])
+            argv.extend(["--session-dir", RUN_SESSION])
         elif volume:
             argv.extend(["--session-dir", PI_HOME + "/sessions", "--continue", "--name", "default"])
         argv.extend(["--print", prompt])

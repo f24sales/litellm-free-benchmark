@@ -46,9 +46,10 @@ Fields:
 Set `"session_mode": "ephemeral"` in the private `project.json` with
 `"remove_container_after_run": true` for fresh context on each launch.
 The runner ignores stored session IDs and volumes for history. Pi and Vibe
-write their live journal in the transient service directory. Systemd removes
-it when the job ends, including cancellation. Workspace files, credentials,
-existing histories and the dashboard's sanitized activity log are separate.
+write journals only inside the disposable container at `/tmp/benchmark-session`.
+There is no session bind mount. Removing the container discards the journals,
+including on cancellation. The dashboard reads a rolling list of sanitized tool
+events. Workspace files, credentials and existing histories are separate.
 The default `"persistent"` keeps the existing profile behavior.
 
 In the project's `tasks.json`, set `agent.attach_images` to `[]` to send

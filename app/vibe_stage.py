@@ -54,7 +54,8 @@ def main():
     else:
         subprocess.run(["vibe", "config", "--help"], check=True, stdout=subprocess.DEVNULL)
     home = Path(os.environ.get("VIBE_HOME", Path.home() / ".vibe"))
-    exists = (home / "logs/session/unified" / session / "CURRENT").is_file()
+    sessions = Path(os.environ.get("VIBE_SESSION_LOGGING__SAVE_DIR") or home / "logs/session")
+    exists = (sessions / "unified" / session / "CURRENT").is_file()
     if exists:
         configure(session, alias, effort or None)
     if prompt:

@@ -114,14 +114,22 @@ class Activity:
                     continue
 
 
-def run_session(profile):
-    """Locate a disposable job's temporary journal without exposing a host path."""
-    name = profile.get("name", "")
+def live_feed(state, started):
+    """Read only the transient job's sanitized tool list, never an old session."""
+    project, candidate = state["project"], state["candidate"]
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", value) for value in (project, candidate)):
+        return None
+    profiles = ROOT / "custom" / project / "podman.json"
+    if not profiles.is_file():
+        return None
+    name = json.loads(profiles.read_bytes())[candidate]["name"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
         return None
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    directory = runtime / ("benchmark-pi-" + name) / "session"
-    return directory if directory.is_dir() and not directory.is_symlink() else None
+    feed = runtime / ("benchmark-pi-" + name) / "activity.json"
+    if feed.is_file() and not feed.is_symlink() and feed.stat().st_mtime >= started.timestamp():
+        return json.loads(feed.read_bytes())
+    return None
 
 
 def session_for(state, started, activity):
@@ -130,7 +138,7 @@ def session_for(state, started, activity):
         return None
     profiles = ROOT / "custom" / project / "podman.json"
     profile = json.loads(profiles.read_bytes()).get(candidate, {}) if profiles.is_file() else {}
-    sessions = run_session(profile) or ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
+    sessions = ROOT / "data/pi-sessions" / f"{project}_{candidate}" / "sessions"
     if sessions.is_dir():
         for path in sessions.glob("*.jsonl"):
             # Filesystem timestamps can be rounded below the first event time.
@@ -238,11 +246,6 @@ def vibe_journal(state, started):
         return None
     profiles = json.loads((ROOT / "custom" / project / "podman.json").read_bytes())
     profile = profiles[candidate]
-    temporary = run_session(profile)
-    if temporary:
-        journals = [path for path in temporary.glob("unified/*/journal")
-                    if path.is_dir() and path.resolve().is_relative_to(temporary.resolve())]
-        return journals[0] if len(journals) == 1 else None
     volume = f"{project}_{candidate}_vibe"
     session = str(UUID(profile["vibe_session"]) if profile.get("vibe_session") else uuid5(NAMESPACE_URL, volume))
     volumes = Path(os.environ.get("BENCHMARK_PODMAN_VOLUMES", Path.home() / ".local/share/containers/storage/volumes"))
@@ -325,10 +328,14 @@ def main():
                     activity = VibeActivity(started) if job.get("platform") == "vibe" or job["phase"] == "Running Vibe" else Activity()
                     session = None
                 try:
-                    if session is None:
+                    feed = live_feed(job, started)
+                    if feed is not None:
+                        activity.events.clear()
+                        activity.events.extend(feed)
+                    elif session is None:
                         session = (vibe_journal(job, started) if isinstance(activity, VibeActivity)
                                    else session_for(job, started, activity))
-                    if session:
+                    if feed is None and session:
                         if isinstance(activity, VibeActivity):
                             activity.follow(session)
                         else:

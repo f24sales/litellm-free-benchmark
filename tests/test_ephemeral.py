@@ -1,13 +1,14 @@
 """Per-run session isolation, tool-based image review and live monitoring."""
 from datetime import datetime, timezone
 import json
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
 from app import candidate_runner, live_activity, runner
-from app.candidate_job import mount_run_session
+from app import candidate_job, journal_stream
 from app.candidate_render import configure_review
 
 
@@ -45,11 +46,21 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
     assert not any(v.startswith(("demo_plot:", "/saved/sessions:")) for v in args)
     assert "--continue" not in argv and "--resume" not in argv
     assert profile["vibe_session"] not in argv
-    mount_run_session(plan, runtime)
-    journal = runtime / "session"
-    assert not list(journal.iterdir())
-    with pytest.raises(FileExistsError):
-        mount_run_session(plan, runtime)
+    assert not any(":/tmp/benchmark-session" in v or ":/home/builder/.vibe/logs/session" in v for v in args)
+    assert not (runtime / "session").exists()
+    assert not any(v.startswith("demo_plot_vibe:") for v in args)
+    persistent = candidate_runner.prepare(tmp_path, {**project, "session_mode": "persistent"}, candidate)
+    assert "demo_plot:/home/builder/.pi:nocopy" in persistent[3]
+    assert not any("benchmark-session" in value for value in persistent[3] + persistent[4])
+    if agent == "pi":
+        assert "--continue" in persistent[4]
+    else:
+        assert profile["vibe_session"] in persistent[4]
+        if access == "mistral_oauth":
+            assert "/saved/sessions:/home/builder/.vibe/logs/session:rw" in persistent[3]
+            assert "credentials:/home/builder/.vibe:nocopy" in args
+        else:
+            assert "demo_plot_vibe:/home/builder/.vibe:nocopy" in persistent[3]
     config = dict(review_prompt="review.txt", attach_images=[],
                   pi_vision_tiers={"gateway": {"test": ["medium"]}})
     views = ("lake", "entrance", "garden", "top")
@@ -57,21 +68,42 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
     assert "@/review/" not in " ".join(argv)
     assert all(f"/review/{view}.png" in " ".join(argv) for view in views)
     state = dict(project="demo", candidate="plot", stage="stage1.txt", access=access)
-    start = datetime.now(timezone.utc)
+    start = datetime.fromtimestamp(10, timezone.utc)
+    assert live_activity.live_feed(state, start) is None
+    journal = tmp_path / "inside-container"
+    session = ""
     if agent == "pi":
-        target = argv[argv.index("--session-dir") + 1]
-        assert f"{journal}:{target}:rw" in args
+        assert argv[argv.index("--session-dir") + 1] == "/tmp/benchmark-session"
         assert (runtime / "models.json").is_file()
         path = journal / "current.jsonl"
-        path.write_text(json.dumps(dict(timestamp=start.isoformat(), message={"role": "user"})) + "\n")
-        assert live_activity.session_for(state, start, live_activity.Activity()) == path
+        record = dict(timestamp=start.isoformat(), message=dict(role="assistant", content=[
+            dict(type="thinking", thinking="private"),
+            dict(type="toolCall", id="a", name="read", arguments=dict(path="file.py"))]))
     else:
         assert argv[-1] == "--review"
-        assert f"{journal}:/home/builder/.vibe/logs/session:rw" in args
+        assert "VIBE_SESSION_LOGGING__SAVE_DIR=/tmp/benchmark-session" in args
         assert candidate_runner.prepare(tmp_path, project, candidate)[4][2] != argv[2]
-        path = journal / "unified" / argv[2] / "journal"
-        path.mkdir(parents=True)
-        assert live_activity.vibe_journal(state, start) == path
+        session = argv[2]
+        path = journal / "unified" / session / "journal" / "0001.jsonl"
+        entry = dict(id="a", updatedAt=10001, state=dict(status="running"),
+                     detail=dict(kind="tool", toolName="file_system.read_file",
+                                 input=dict(path="file.py", contents="private")))
+        record = dict(type="projection_delta", payload=dict(delta=[dict(entry=entry)]))
+    path.parent.mkdir(parents=True)
+    offsets = {}
+    path.write_text(json.dumps(record))
+    assert not list(journal_stream.read_events(journal, session, offsets))
+    with path.open("a") as stream:
+        stream.write("\n")
+    events = list(journal_stream.read_events(journal, session, offsets))
+    assert len(events) == 1 and "private" not in json.dumps(events)
+    assert not list(journal_stream.read_events(journal, session, offsets))
+    with patch("subprocess.Popen") as popen:
+        popen.return_value.__enter__.return_value.stdout = [json.dumps(events[0])]
+        candidate_job.relay_activity("podman", "container", argv, runtime / "activity.json")
+    feed = live_activity.live_feed(state, start)
+    assert [(e["action"], e["status"]) for e in feed] == [("read file.py", "requested")]
+    assert not (runtime / "session").exists()
 
 
 def test_project_owns_session_policy(tmp_path, monkeypatch):
