@@ -477,7 +477,7 @@ def _execute(state, candidates, position=0, recovered=None):
                 audit.record(audit_id, "settings", "Loop assignment", "recorded", round=job["round"], loop_id=state["id"])
                 platform = started.get("platform", "pi")
                 job.update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
-                           access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), "litellm_api"),
+                           access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), candidate.get("default_access", "litellm_api")),
                            model=started.get("model", candidate["model"]), stage=started["stage"],
                            log_url="/api/logs/" + started["log"])
                 persist()

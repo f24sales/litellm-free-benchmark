@@ -51,6 +51,7 @@ class EventLog(Message):
 class Candidate(Message):
     name: str
     plot: str
+    default_access: str = "litellm_api"
     model: str
     stage: int
     data_available: bool

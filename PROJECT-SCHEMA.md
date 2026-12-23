@@ -150,3 +150,21 @@ Use `plot.centre_m` and `plot.size_m` (two numbers each), plus
 `ground_plan.volumes` with a name and a `polygon_global_m` array of east/north
 coordinate pairs in meters per volume. The drawing shows footprint extents,
 not interior measurements. Preview files stay in the local rendering cache.
+
+### Pi access when adding candidates
+
+Read `GET /api/projects/{name}/plot-options`. Choose an available area, a
+runner template from `profiles[].name`, and an installed Pi access ID from
+that template's `access.pi`. Use a model listed for the chosen access.
+
+Example request body for `POST /api/projects/{name}/plots`
+
+```json
+{"name":"plot_05","profile":"plot_02","access":"grok_litellm","model":"grok-4.7","stage":0}
+```
+
+A registered Pi profile ID can also be used as `profile` without a template.
+If a template is supplied without `access`, its base catalog takes priority.
+A model offered by exactly one additional Pi profile selects that profile.
+The runner stores the ID in `default_access`. Individual `stage_access`
+settings take precedence. Existing candidates default to `litellm_api`.

@@ -209,6 +209,12 @@ def plot_options(name: str):
 
 @api.post("/api/projects/{name}/plots", tags=["Projects"], status_code=201)
 def create_plot(name: str, body: NewPlot):
+    """Create one candidate without starting a run.
+
+    Use a template name from plot-options as profile, and an ID from its
+    access.pi map as access. Use an exact model ID from that access.
+    An installed Pi profile ID can also be supplied directly as profile.
+    """
     return call("createPlot", name=name, candidate=body.model_dump())
 
 

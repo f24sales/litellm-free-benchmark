@@ -198,7 +198,7 @@ def record_exit(code, event, started_at):
 def public_project(project):
     return {"name": project["name"], "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 

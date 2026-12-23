@@ -7,7 +7,7 @@ import tempfile
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .candidate_runner import profile_access, api_models, safe_id, stage_files
 
@@ -32,7 +32,8 @@ class StagePlan(BaseModel):
 class NewPlot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
-    profile: str
+    profile: str = Field(description="Runner template name or installed Pi access ID from plot-options.")
+    access: str | None = Field(default=None, description="Pi access ID under profiles[].access.pi. Omit for a unique model match.")
     model: str
     stage: int
     thinking: Effort | None = None
@@ -77,6 +78,47 @@ def write_json(path, data):
     os.replace(file.name, path)
 
 
+def resolve_profile(root, installed, candidates, item):
+    """Match only project-approved templates and Pi catalogs, never a client path."""
+    templates = {k: v for k, v in installed.items() if k in candidates}
+    name, access = item.profile, item.access
+    if name not in templates:
+        # A standalone Pi profile may be shared by multiple container templates.
+        matches = [(key, template, candidate) for candidate, template in templates.items()
+                   for key in template.get("pi_profiles", {})
+                   if name in (key, key.removesuffix("_litellm"))]
+        if not matches:
+            raise HTTPException(400, "Select a runner or Pi access ID from plot-options")
+        if len({(k, t["pi_profiles"][k]) for k, t, _ in matches}) != 1:
+            raise HTTPException(400, "Select a specific runner template and access ID")
+        key, _, name = min(matches, key=lambda match: (bool(match[1].get("vibe_image")), match[2]))
+        if access is not None and access != key:
+            raise HTTPException(400, "Profile and access ID disagree")
+        access = key
+    template = templates[name]
+    env, _ = catalog(root, template, name)
+    provider = env["PI_PROVIDER_ALIAS"].strip('"\'')
+    available = profile_access(template, provider, "pi")
+    # New candidates inherit only the base API and registered Pi profiles.
+    allowed = {"litellm_api", *template.get("pi_profiles", {})}
+    options = {k: v for k, v in available.items() if k in allowed}
+    if access is None:
+        matches = [k for k, v in options.items() if item.model in v["models"]]
+        if "litellm_api" in matches:
+            access = "litellm_api"
+        elif len(matches) == 1:
+            access = matches[0]
+        elif matches:
+            raise HTTPException(400, "Multiple Pi profiles offer this model. Specify access")
+    option = options.get(access)
+    if not option or item.model not in option["models"]:
+        raise HTTPException(400, "Select a model listed for this Pi access in plot-options")
+    if option.get("thinking") and any(level not in option["thinking"]
+                                      for level in (item.thinking, item.stage_zero or item.thinking)):
+        raise HTTPException(400, "Select an available thinking level")
+    return template, env, access
+
+
 def create(root, source, project, item):
     name = safe_id(item.name)
     if len(name) > 64 or item.stage not in stage_files(project):
@@ -86,12 +128,7 @@ def create(root, source, project, item):
         raise HTTPException(400, "Select a prepared candidate data directory")
     installed = profiles(root, project)
     candidates = {c["name"] for c in project["candidates"]}
-    if item.profile not in installed or item.profile not in candidates:
-        raise HTTPException(400, "Select an installed runner profile")
-    template = installed[item.profile]
-    env, models = catalog(root, template, item.profile)
-    if item.model not in models:
-        raise HTTPException(400, "Select a model available in this profile")
+    template, env, access = resolve_profile(root, installed, candidates, item)
     workspace = Path(project["roots"]["workspace"]) / ("workspace_" + name)
     env_path = root / "pi-env" / (name + ".env")
     if name in candidates or name in installed or env_path.exists() or workspace.exists():
@@ -111,6 +148,8 @@ def create(root, source, project, item):
     if template.get("pi_profiles"):
         profile["pi_profiles"] = template["pi_profiles"]
     entry = dict(name=name, plot=name, model=item.model, stage=item.stage, session_volume=project["name"]+"_"+name)
+    if access != "litellm_api":
+        entry["default_access"] = access
     if item.thinking:
         entry["thinking"] = item.thinking
     if item.stage_zero:

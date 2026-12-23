@@ -238,7 +238,7 @@ def prepare(root, project, candidate, *, scheme=False):
     platform = candidate.get("stage_platform", {}).get(stage_key, "pi")
     if platform not in ("pi", "vibe"):
         raise HTTPException(409, "Unsupported stage platform")
-    access = candidate.get("stage_access", {}).get(stage_key, "litellm_api")
+    access = candidate.get("stage_access", {}).get(stage_key, candidate.get("default_access", "litellm_api"))
     effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
     selected = validate_access(profile, provider, platform, access, model, effort)
     if selected.get("pi_provider"):

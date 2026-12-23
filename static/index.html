@@ -69,7 +69,7 @@
 <div class="dialog-heading"><div><small id="plot-project"></small><h2 id="plot-title">Add candidate</h2></div><button type="button" class="secondary" id="close-plot" aria-label="Close">×</button></div>
 <label>Candidate ID<input name="name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" maxlength="64" placeholder="plot_03" autofocus></label>
 <div class="form-pair"><label>Runner profile<select name="profile" required></select></label><label>Starting stage<select name="stage" required></select></label></div>
-<label>Model<select name="model" required></select></label>
+<div class="form-pair"><label>Pi access<select name="access" required></select></label><label>Model<select name="model" required></select></label></div>
 <div class="form-pair"><label>Default thinking<select name="thinking"><option value="">Model default</option><option>low</option><option>medium</option><option>high</option></select></label><label>Stage 0 thinking<select name="stage_zero"><option value="">Use default</option><option>low</option><option>medium</option><option>high</option></select></label></div>
 <p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog><dialog id="stage-plan" aria-labelledby="stage-plan-title"><form id="stage-plan-form">
 <div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>

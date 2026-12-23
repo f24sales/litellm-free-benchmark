@@ -154,9 +154,18 @@ function fillSelect(input, values, preferred) {
 }
 function showModels() {
   const profile = dialogProfiles.find(p => p.name === form.elements.profile.value);
-  fillSelect(form.elements.model, profile?.models || [], profile?.default_model);
+  const option = profile?.access.pi[form.elements.access.value];
+  fillSelect(form.elements.model, option?.models || [], profile?.default_model);
 }
-form.elements.profile.onchange = showModels;
+function showPlotAccess() {
+  const profile = dialogProfiles.find(p => p.name === form.elements.profile.value);
+  const choices = Object.entries(profile?.access.pi || {}).filter(([id, option]) =>
+    id === "litellm_api" || option.pi_provider);
+  form.elements.access.replaceChildren(...choices.map(([id, option]) => new Option(option.label, id)));
+  showModels();
+}
+form.elements.profile.onchange = showPlotAccess;
+form.elements.access.onchange = showModels;
 async function addPlot(project) {
   const version = ++dialogVersion;
   dialogProject = project;
@@ -167,7 +176,7 @@ async function addPlot(project) {
   fillSelect(form.elements.stage, project.stages.map(String), "0");
   dialogProfiles = [];
   fillSelect(form.elements.profile, [], "");
-  showModels();
+  showPlotAccess();
   el("create-plot").disabled = true;
   dialog.showModal();
   try {
@@ -187,7 +196,7 @@ async function addPlot(project) {
     if (options.areas?.length === 0) throw Error("All prepared areas already have candidates.");
     dialogProfiles = options.profiles;
     fillSelect(form.elements.profile, dialogProfiles.map(p=>p.name));
-    showModels();
+    showPlotAccess();
     if (!dialogProfiles.length || !project.stages.length) throw Error("This project needs an installed profile and a stage.");
     el("create-plot").disabled = false;
   } catch (error) { if(version === dialogVersion) el("plot-error").textContent = error.message; }
@@ -295,7 +304,7 @@ async function openStagePlan(project, candidate) {
         field.classList.toggle("multiple-access", ids.length > 1);
         if (ids.includes(previous)) access.value = previous;
       }
-      refreshAccess(previous?.access.value || candidate.stage_access?.[stage]);
+      refreshAccess(previous?.access.value || candidate.stage_access?.[stage] || candidate.default_access);
       const model = select("Model", [], "");
       function refreshModels(previous, initial = false) {
         const ids = profile.access[platform.value][access.value]?.models || [];

@@ -9,7 +9,7 @@ def launch_settings(name, candidate, stage):
     key = str(stage)
     return dict(project=name, stage=f"stage{key}.txt",
                 platform=candidate.get("stage_platform", {}).get(key, "pi"),
-                access=candidate.get("stage_access", {}).get(key, "litellm_api"),
+                access=candidate.get("stage_access", {}).get(key, candidate.get("default_access", "litellm_api")),
                 model=candidate.get("stage_model", {}).get(key, candidate["model"]),
                 thinking=candidate.get("stage_thinking", {}).get(key, candidate.get("thinking")))
 
