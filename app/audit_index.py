@@ -10,6 +10,11 @@ HTTP = re.compile(r'([45]\d{2}) "Upstream rejected request"')
 VIEW = re.compile(r"Rendering [\w-]+ / ([a-zA-Z0-9_-]{1,48})")
 SAFE_ID = re.compile(r"[a-zA-Z0-9_.:/@+~-]{1,180}")
 ERRORS = {
+    "AttributeError: 'Context' object has no attribute 'object'": "Blender has no active object after loading the scene",
+    "OSError: [Errno 5]": "File system input/output error",
+    "FileExistsError: [Errno 17]": "Output already exists",
+    "Building exceeds the safe frame": "Building exceeds the safe camera frame",
+    "Incomplete render set": "Blender produced an incomplete render set",
     "This model is not available in your subscription tier": "Model unavailable on this subscription tier",
     "invalid_image_format": "Invalid image format",
     "No space left on device": "No space left on device",
@@ -25,7 +30,9 @@ ERRORS = {
 
 
 def diagnostic(line):
-    if match := HTTP.fullmatch(line.strip()):
+    if match := HTTP.fullmatch(line.strip()) or re.match(
+        r"^Error: API error occurred: Status ([45]\d\d)\b", line
+    ):
         code = int(match[1])
         return (
             "http",
@@ -49,7 +56,15 @@ def diagnostic(line):
 
 def settings(row):
     values = {}
-    for key in ("project", "model", "platform", "thinking", "stage", "candidate"):
+    for key in (
+        "project",
+        "model",
+        "platform",
+        "access",
+        "thinking",
+        "stage",
+        "candidate",
+    ):
         value = row.get(key)
         if isinstance(value, str) and SAFE_ID.fullmatch(value):
             values[key] = value
@@ -90,10 +105,18 @@ class AuditIndex:
         raw = self.data / "logs" / (run_id + ".log")
         stamp = raw.stat().st_size if raw.is_file() and not raw.is_symlink() else 0
         recent = next(
-            (r for r in state.get("recent", []) if row.get("output") and r.get("path") == row["output"]), {}
+            (r for r in state.get("recent", []) if row.get("output") and r.get("path") == row["output"]),
+            {},
         )
         config = settings({**row, **(job or {})})
-        sig = (stamp, row.get("exit_code"), row["status"], config, row.get("output"), recent.get("commit"))
+        sig = (
+            stamp,
+            row.get("exit_code"),
+            row["status"],
+            config,
+            row.get("output"),
+            recent.get("commit"),
+        )
         previous = self.cache.get(run_id)
         if not previous or previous[0] != sig or not path.exists():
             existing = list(audit.events(path)) if path.exists() else []
@@ -155,8 +178,9 @@ class AuditIndex:
                 )
             if row.get("output") and "artifacts" not in kinds:
                 safe = [output_file(f) for f in files]
-                for n in range(0, len(safe), 40):
-                    audit.append(run_id, "files", "Output files", "saved", files=safe[n : n + 40])
+                # Even a 200-event page of maximum-length paths must fit in the 1 MiB broker reply.
+                for n in range(0, len(safe), 16):
+                    audit.append(run_id, "files", "Output files", "saved", files=safe[n : n + 16])
                 audit.append(
                     run_id,
                     "artifacts",
@@ -167,7 +191,13 @@ class AuditIndex:
                 )
             sha = recent.get("commit")
             if "publication" not in kinds and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40,64}", sha):
-                audit.append(run_id, "publication", "Private Git commit " + sha[:12], "published", commit=sha)
+                audit.append(
+                    run_id,
+                    "publication",
+                    "Private Git commit " + sha[:12],
+                    "published",
+                    commit=sha,
+                )
             if finished and row["status"] == "failed" and row["exit_code"] == 0 and "outcome" not in kinds:
                 phase = (job or {}).get("phase")
                 label = phase if phase in ("Collecting output", "Publishing to GitHub") else "Post-processing"
@@ -188,6 +218,7 @@ class AuditIndex:
             "stage",
             "model",
             "platform",
+            "access",
             "thinking",
             "round",
             "commit",
@@ -198,6 +229,9 @@ class AuditIndex:
             "duration_s",
             "output",
             "direct",
+            "failed_phase",
+            "last_error",
+            "last_http_code",
         ):
             if key in summary:
                 row[key] = summary[key]

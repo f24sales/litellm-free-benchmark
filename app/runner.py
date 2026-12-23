@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, session_mode, stage_files
 from . import audit
-from .audit_index import settings as audit_settings
+from .audit_index import diagnostic, settings as audit_settings
 from .candidate_job import pi_command
 from .run_map import launch_settings
 
@@ -133,18 +133,22 @@ def health():
 
 
 def model_error(log):
-    # Return only recognized status codes, never raw model output or prompts.
+    # Share the audit's allowlist. Raw stdout can contain private prompts and credentials.
     if log is None or not log.is_file():
         return None
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - 4096))
         tail = stream.read(4096)
-    for line in reversed(tail.splitlines()):
-        match = re.fullmatch(rb'([45][0-9]{2}) "Upstream rejected request"', line.strip())
-        if match:
-            status = match[1].decode()
-            return ("Model request rate-limited (HTTP 429)." if status == "429"
+    for line in reversed(tail.decode(errors="replace").splitlines()):
+        entry = diagnostic(line)
+        if not entry:
+            continue
+        if entry[0] == "http":
+            status = entry[3]["http_code"]
+            return ("Model request rate-limited (HTTP 429)." if status == 429
                     else f"Model request rejected (HTTP {status}).")
+        if entry[0] == "error" and entry[1] != "Python exception":
+            return entry[1] + "."
     return None
 
 

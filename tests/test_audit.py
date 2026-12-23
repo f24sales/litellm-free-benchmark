@@ -7,11 +7,42 @@ import sys
 from fastapi.testclient import TestClient
 import pytest
 
-from app import audit, broker, control_mcp, journal_stream, live_activity, main
+from app import audit, broker, control_mcp, journal_stream, live_activity, main, runner
 from app.run_history import RunHistory
 
 
 RUN = "plot_02-20261223T100000Z"
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        (
+            "AttributeError: 'Context' object has no attribute 'object'",
+            "Blender has no active object",
+        ),
+        (
+            "Error: The model provider refused this request: This model is not available in your subscription tier",
+            "subscription tier",
+        ),
+        ("Error: API error occurred: Status 404 Content-Type text/plain", "HTTP 404"),
+        ("OSError: [Errno 5] Input/output error: /private", "input/output error"),
+    ],
+)
+def test_exit_diagnostic_is_shared_by_the_loop_and_history(tmp_path, line, reason):
+    log = tmp_path / "logs" / (RUN + ".log")
+    log.parent.mkdir()
+    log.write_text("private\n" + line + "\n")
+    now = datetime.now(timezone.utc).isoformat()
+    log.with_suffix(".event").write_text(f"{now} started stage1.txt\n{now} finished (exit 1)\n")
+    audit.append(RUN, "phase", "Preview", "failed", code=1)
+    dest = tmp_path / "runs.json"
+    RunHistory(tmp_path, dest, collect=True).publish({})
+    (row,) = json.loads(dest.read_text())
+    assert row["failed_phase"] == "Preview"
+    assert reason in runner.model_error(log)
+    assert reason in row.get("last_error", f"HTTP {row.get('last_http_code')}")
+    assert "private" not in json.dumps(row) + runner.model_error(log)
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +106,10 @@ def test_pi_and_vibe_tools_are_sanitized_and_replay_safe():
             ],
         },
     }
-    done = {"timestamp": when, "message": {"role": "toolResult", "toolCallId": "0", "content": "private"}}
+    done = {
+        "timestamp": when,
+        "message": {"role": "toolResult", "toolCallId": "0", "content": "private"},
+    }
     for _ in range(2):
         activity = live_activity.Activity(RUN)
         for record in (msg, done):
@@ -116,7 +150,11 @@ def test_jsonl_follow_and_final_drain(tmp_path):
             json.dumps(
                 {
                     "timestamp": "2026-12-23T12:00:00Z",
-                    "message": {"role": "toolResult", "toolCallId": "t", "isError": False},
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "t",
+                        "isError": False,
+                    },
                 }
             )
             + "\n"
@@ -146,7 +184,10 @@ def test_api_mcp_and_legacy_share_events(monkeypatch):
             "id": 1,
             "jsonrpc": "2.0",
             "method": "tools/call",
-            "params": {"name": "run_audit", "arguments": {"run_id": RUN, "limit": 20, "offset": 0}},
+            "params": {
+                "name": "run_audit",
+                "arguments": {"run_id": RUN, "limit": 20, "offset": 0},
+            },
         },
     )
     actual = json.loads(response.json()["result"]["content"][0]["text"])
@@ -169,3 +210,27 @@ def test_bounds_and_retention(tmp_path):
         audit.page("bad-20261223T100000Z")
     audit.expire(set())
     assert not audit.location(RUN).exists()
+
+
+def test_reconciliation_is_exact_and_idempotent(tmp_path):
+    from app.reconcile_audits import reconcile
+
+    now = datetime.now(timezone.utc).isoformat()
+    (tmp_path / (RUN + ".log")).write_text(
+        "Preparing plot_02 review from previous.blend\nAttributeError: 'Context' object has no attribute 'object'\n"
+    )
+    audit.append(RUN, "error", "AttributeError", "failed")
+    assert reconcile(RUN, tmp_path, {}) == 0
+    audit.append(RUN, "exit", "Process exited", "failed", exit_code=1, finished=now)
+    audit.append(RUN, "outcome", "Running Pi", "failed", failed_phase="Running Pi")
+    assert reconcile(RUN, tmp_path, {}) == 1
+    assert reconcile(RUN, tmp_path, {}) == 0
+    assert audit.page(RUN)["summary"]["failed_phase"] == "Preview"
+
+    other = RUN.replace("02-", "03-")
+    audit.append(other, "exit", "Process exited", "completed", exit_code=0, finished=now)
+    audit.append(other, "artifacts", "Output", "saved", output="projects/exact")
+    assert reconcile(other, tmp_path, {"projects/other": ("a" * 40, now)}) == 0
+    for expected in [1, 0]:
+        assert reconcile(other, tmp_path, {"projects/exact": ("a" * 40, now)}) == expected
+    assert audit.page(other)["summary"]["commit"] == "a" * 40

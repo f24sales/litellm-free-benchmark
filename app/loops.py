@@ -413,7 +413,15 @@ def _execute(state, candidates, position=0):
                     return
                 if code:
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
-                    raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
+                    # The worker may have failed before the agent even launched.
+                    if audit_id:
+                        try:
+                            phase = audit.page(audit_id, limit=1)["summary"].get("failed_phase")
+                            if phase:
+                                job["phase"] = phase
+                        except (OSError, ValueError):
+                            pass
+                    raise HTTPException(502, detail or f"{job['phase']} exited with code {code}.")
                 audit.record(audit_id, "phase", "Collecting output", "started")
                 job.update(phase="Collecting output", collection_progress="Waiting for access to the private repository.")
                 persist()

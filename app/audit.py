@@ -88,6 +88,7 @@ def page(run_id, offset=None, limit=100):
     items = deque(maxlen=limit)
     total = 0
     summary = {}
+    worker_failure = None
     for entry in events(path):
         kind = entry["kind"]
         if kind in ("start", "settings", "prompt", "exit", "publication", "outcome", "capture", "artifacts"):
@@ -100,11 +101,15 @@ def page(run_id, offset=None, limit=100):
             summary["last_http_code"] = entry.get("http_code")
         if kind == "error":
             summary["last_error"] = entry["action"]
-        if kind == "phase" and entry["status"] == "failed":
-            summary["failed_phase"] = entry["action"]
+        if kind == "phase" and entry["status"] == "failed" and not worker_failure:
+            worker_failure = entry["action"]
         if offset is None or offset <= total < offset + limit:
             items.append(entry)
         total += 1
+    # Older loops labeled the entire worker as "Running Pi" or "Running Vibe".
+    # The worker knows whether it failed in preview, inference, or final rendering.
+    if worker_failure:
+        summary["failed_phase"] = worker_failure
     if offset is None:
         offset = total - len(items)
     end = offset + len(items)

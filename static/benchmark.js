@@ -777,7 +777,7 @@ async function loadAudit(offset) {
     if (serial !== auditRequest) return;
     const info = page.summary;
     const summary = [
-      info.partial && "Partial history", info.model, info.thinking, info.stage,
+      info.partial && "Partial history", info.platform, info.access, info.model, info.thinking, info.stage,
       info.exit_code != null && "Exit " + info.exit_code,
       info.duration_s != null && info.duration_s + " s",
       info.tool_calls && info.tool_calls + " tool calls", info.failed_phase, info.last_error, info.last_http_code && "HTTP " + info.last_http_code,
@@ -834,7 +834,8 @@ el("audit-next").onclick = () => loadAudit(auditOffset = auditNext ?? undefined)
 el("audit-latest").onclick = () => loadAudit(auditOffset = undefined);
 
 function showPastRun(job) {
-  const key = job.archived ? job.log_url + ":" + job.status : "";
+  const key = job.archived ? JSON.stringify([job.log_url, job.status, job.exit_code, job.partial,
+    job.failed_phase, job.last_error, job.last_http_code, job.commit, job.output]) : "";
   el("past-run").hidden = !key;
   if (pastKey === key) return;
   pastKey = key;
@@ -846,6 +847,8 @@ function showPastRun(job) {
   const events = el("past-events");
   if (job.audit_url) {
     events.textContent = [job.exit_code != null && "Exit " + job.exit_code, job.partial && "Partial history",
+      job.failed_phase, job.status === "failed" && job.last_error,
+      job.status === "failed" && job.last_http_code && "HTTP " + job.last_http_code,
       job.commit && "Commit " + job.commit.slice(0,12)].filter(Boolean).join(" · ") || "See Run audit below.";
     return;
   }
