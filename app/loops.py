@@ -109,10 +109,17 @@ def change_mode(loop_id, mode, runs, remaining=False):
         if (not _active or state.get("id") != loop_id or state["status"] != "running"
                 or _cancel_loop or state.get("queue_size") == 0):
             raise HTTPException(409, "Loop is no longer available")
-        set_mode(state, mode, runs)
-        if remaining and mode == "loop":
-            state["total"] = max(1, state.get("position", 0)) + runs
-            state["rounds"] = (state["total"] + state["queue_size"] - 1) // state["queue_size"]
+        if remaining and mode == "loop" and type(runs) is int and runs == 0:
+            # The cursor counts dispatched slots, including every active worker.
+            # Freeze it under the scheduler lock without interrupting publication.
+            total = state.get("position", 0)
+            state.update(mode="loop", total=total,
+                         rounds=max(1, (total + state["queue_size"] - 1) // state["queue_size"]))
+        else:
+            set_mode(state, mode, runs)
+            if remaining and mode == "loop":
+                state["total"] = max(1, state.get("position", 0)) + runs
+                state["rounds"] = (state["total"] + state["queue_size"] - 1) // state["queue_size"]
         _save(state)
         _changed.notify_all()
         return state

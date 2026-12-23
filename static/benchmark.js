@@ -123,6 +123,12 @@ function plan() {
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   const running = state.status === "running";
   el("mode-help").hidden = !running;
+  const finishing = running && state.total != null && state.total <= (state.position || 0);
+  el("mode-help").textContent = finishing
+    ? "Active runs will finish and publish their results. No more runs are scheduled."
+    : "One run completes the round. Finish active runs skips all waiting turns.";
+  el("finish-active").hidden = !running || !state.mode;
+  el("finish-active").disabled = finishing || savingMode || !synced || !!state.cancelling;
   el("plan").hidden = running;
   el("turns-control").hidden = selectedMode !== "loop";
   el("rounds").disabled = selectedMode !== "loop" || savingMode;
@@ -542,9 +548,9 @@ async function loadProjects(latest) {
   plan();
 }
 
-async function selectMode(mode) {
+async function selectMode(mode, finish = false) {
   if (savingMode) return;
-  if (mode === "loop" && !el("rounds").disabled && !el("rounds").reportValidity()) return;
+  if (!finish && mode === "loop" && !el("rounds").disabled && !el("rounds").reportValidity()) return;
   selectedMode = mode;
   if (state.status !== "running") { plan(); return; }
   const id = state.id;
@@ -554,10 +560,11 @@ async function selectMode(mode) {
   el("selection-error").textContent = "";
   try {
     const updated = await request("/api/loop/mode", "PUT", {loop_id:id, mode,
-      runs:mode === "loop" ? el("rounds").valueAsNumber : 1, remaining:true});
+      runs:finish ? 0 : mode === "loop" ? el("rounds").valueAsNumber : 1, remaining:true});
     if (state.id === id) {
       // The write response carries scheduling state only. The poll owns live activity.
-      state = {...state, mode:updated.mode, total:updated.total, rounds:updated.rounds};
+      state = {...state, mode:updated.mode, total:updated.total, position:updated.position, rounds:updated.rounds};
+      if (finish) el("rounds").value = 0;
       render(state);
     }
   } catch (error) {
@@ -571,6 +578,7 @@ for (const radio of document.querySelectorAll(".run-modes input")) {
 el("rounds").onchange = () => {
   if (state.status === "running" && selectedMode === "loop") selectMode("loop");
 };
+el("finish-active").onclick = () => selectMode("loop", true);
 el("cancel-loop").onclick = async () => {
   const {id, log_url, candidate, round} = state;
   const detail = state.active_runs?.length > 1 ? "Stop all active runs and cancel all remaining turns in this loop." : candidate ? "Stop " + candidate + " and cancel all remaining turns in this loop." : "Stop this loop and cancel all remaining turns.";
@@ -877,13 +885,18 @@ function render(loop) {
   renderLive(s);
   renderActions(s.archived ? {} : s);
   if (loop.status === "running" && loop.mode) {
-    if (loop.id !== state.id || state.status !== "running")
-      el("rounds").value = Math.max(1, Math.min(100, (loop.total || 0) - (loop.position || 0)));
+    if (loop.id !== state.id || state.status !== "running" ||
+        (document.activeElement !== el("rounds") && !savingMode && loop.mode === "loop")) {
+      el("rounds").value = loop.mode === "loop"
+        ? Math.max(0, Math.min(100, loop.total - (loop.position || 0))) : 1;
+    }
     selectedMode = loop.mode;
   }
   state=loop; syncLoopSelection(loop); capacityControls(); const running=loop.status==="running", idle=s.status==="idle";
   for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
   const upgrading = projects.some(p => !Array.isArray(p.stages));
+  el("rounds").min = running ? 0 : 1;
+  if (!running && el("rounds").value === "0") el("rounds").value = 1;
   el("rounds-label").textContent = running ? "Additional turns" : "Rounds";
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-loop").disabled = loop.cancelling === "loop";

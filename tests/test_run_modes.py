@@ -83,3 +83,23 @@ def test_cancelled_run_has_no_continuation(tmp_path):
         handoff.reconcile()
         assert handoff.pending() is None
         assert all(args[0] == "loopStatus" for args, _ in rpc.call_args_list)
+
+
+@pytest.mark.parametrize("original", ["infinite", "once", "loop"])
+def test_finish_active_freezes_dispatched_slots_mid_round(tmp_path, original):
+    jobs = [dict(candidate=name, slot=slot) for name, slot in (("left", 6), ("right", 8))]
+    state = dict(id="test", status="running", mode=original, queue_size=3, rounds=3, position=8,
+                 queue=[["demo", name] for name in ("left", "right", "waiting")],
+                 active_runs=jobs, completed=5, total=None if original == "infinite" else 9)
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops, "_active", True), patch.object(loops, "_cancel_loop", False), \
+         patch.object(loops.runner, "health", return_value={"running": []}), \
+         patch.object(loops.runner, "stop_candidate") as stop:
+        loops._save(state)
+        frozen = loops.change_mode("test", "loop", 0, remaining=True)
+        assert frozen["active_runs"] == jobs and frozen["total"] == frozen["position"] == 8
+        assert frozen["rounds"] == 3 and not loops.upcoming(loops._read(), 10)
+        stop.assert_not_called()
+        assert loops.change_mode("test", "loop", 2, remaining=True)["total"] == 10
+        with pytest.raises(HTTPException):
+            loops.change_mode("test", "loop", 0)

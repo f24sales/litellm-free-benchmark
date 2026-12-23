@@ -141,3 +141,16 @@ def test_partial_stage_plan_http_and_mcp(tmp_path, monkeypatch):
     updated = json.loads(source.read_text())["candidates"][1]
     assert updated["excluded_stages"] == [2]
     assert all("2" not in values for key, values in updated.items() if key.startswith("stage_"))
+
+
+def test_zero_additional_turns_http_and_mcp(monkeypatch):
+    monkeypatch.setattr(main, "call", lambda action, **args: dict(action=action, **args))
+    monkeypatch.setattr(main, "BEARER", "example")
+    client = TestClient(main.app)
+    client.cookies.set("orchestrator_bearer", "example")
+    params = dict(loop_id="active", mode="loop", remaining=True, runs=0)
+    expected = dict(action="changeMode", **params)
+    assert client.put("/api/loop/mode", json=params).json() == expected
+    assert json.loads(mcp("change_mode", **params)["result"]["content"][0]["text"]) == expected
+    for invalid in [dict(remaining=False), dict(mode="once"), dict(mode="infinite")]:
+        assert client.put("/api/loop/mode", json={**params, **invalid}).status_code == 422

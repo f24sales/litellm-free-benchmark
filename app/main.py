@@ -12,7 +12,7 @@ from fastapi.security import APIKeyCookie, HTTPBearer
 from fastapi_offline import FastAPIOffline
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
@@ -236,8 +236,14 @@ def publish(name: str, cand: str):
 class ModeIn(BaseModel):
     loop_id: str
     mode: Literal["loop", "once", "infinite"]
-    runs: int = Field(ge=1, le=100)
+    runs: int = Field(ge=0, le=100, description="Use 0 with mode=loop and remaining=true to finish active runs only.")
     remaining: bool = False
+
+    @model_validator(mode="after")
+    def check_zero_turns(self):
+        if self.runs == 0 and not (self.mode == "loop" and self.remaining):
+            raise ValueError("Zero turns requires mode=loop and remaining=true")
+        return self
 
 
 @api.put("/api/loop/mode", tags=["Loops"])
@@ -246,7 +252,7 @@ def change_loop_mode(body: ModeIn):
     state = call("loopStatus")
     if mode_handoff.supported(state):
         turns = body.runs if body.remaining else max(0, body.runs - 1)
-        return mode_handoff.choose(body.loop_id, body.mode, turns)
+        return mode_handoff.choose(body.loop_id, "once" if body.runs == 0 else body.mode, turns)
     return call("changeMode", **body.model_dump())
 
 

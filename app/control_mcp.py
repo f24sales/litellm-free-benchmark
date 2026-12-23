@@ -45,7 +45,7 @@ TOOLS = [
 # Reuse the same input schemas and validated operations as the HTTP routes.
 CONTROLS = {
     "start_loop": (main.LoopIn, main.loop, "Start a loop for selected projects and candidates."),
-    "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation after the current turn by loop ID."),
+    "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation by loop ID. Use mode=loop, remaining=true, runs=0 to finish active runs without starting more."),
     "set_runtime": (main.RuntimeIn, main.runtime, "Preview parallelism or queue changes, then pass the preview as expected to apply."),
     "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Replace submitted stage rows only. Omitted stages are preserved unless listed in removed_stages."),
 }
