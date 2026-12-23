@@ -70,3 +70,12 @@ To reconcile existing closed audits after fetching the private repository,
 run `python3 -m app.reconcile_audits ../litellm-free-benchmark-private`
 from this checkout as the runner user. This appends verified commit IDs
 and known diagnoses only. Historical timelines remain marked partial.
+
+For another isolated Pi access option, add `"pi_profiles": {"access_id":
+"/absolute/profile/path"}` to an operator-managed candidate in
+`custom/<project>/podman.json`. The directory holds a private `.env`,
+single-provider `models.json`, `settings.json` with that provider and a
+valid default model, and `access.json` with a `pi.litellm_api` label
+and optional thinking levels. Use the access ID in `stage_access`.
+Only the selected environment is injected. Only the two Pi configuration
+files are mounted read-only. Vibe keeps its existing access options.

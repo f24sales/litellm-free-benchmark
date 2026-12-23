@@ -149,3 +149,49 @@ def test_subscription_command_preserves_effort_and_uses_no_api_key(tmp_path, mon
         assert argv[argv.index("--thinking") + 1] == "high"
         assert "--resume" not in argv and "/review" in argv
         assert "MISTRAL_API_KEY" not in vibe_stage.os.environ
+
+
+def test_separate_pi_access_is_scoped_to_the_selected_stage(tmp_path):
+    project = dict(name="example", roots={"workspace": str(tmp_path)}, stages_dir="stages",
+                   exec_command='pi "%stage_txt%"', image="local", session_mode="ephemeral",
+                   remove_container_after_run=True)
+    workspace = tmp_path / "workspace_plot"
+    profile = tmp_path / "isolated"
+    base = tmp_path / "base"
+    custom = tmp_path / "custom/example"
+    for folder in (workspace, profile, base, custom, tmp_path / "stages", tmp_path / "pi-env"):
+        folder.mkdir(parents=True)
+    (tmp_path / "stages/stage1.txt").write_text("Build")
+    env = tmp_path / "pi-env/plot.env"
+    env.write_text("PI_PROVIDER_ALIAS=base")
+    env.chmod(0o600)
+    (base / "models.json").write_text('{"providers":{"base":{"models":[{"id":"solar"}]}}}')
+    (profile / "settings.json").write_text('{"defaultProvider":"isolated","defaultModel":"model-a"}')
+    (profile / "models.json").write_text('{"providers":{"isolated":{"models":[{"id":"model-a"}]}}}')
+    (profile / "access.json").write_text('{"pi":{"litellm_api":{"label":"Isolated","thinking":["high"]}}}')
+    secret = profile / ".env"
+    secret.write_text("PI_PROVIDER_ALIAS=isolated\nOPENAI_V1_KEY=private-token\n")
+    secret.chmod(0o600)
+    original = dict(models=str(base / "models.json"), workspace=str(workspace), name="container",
+                    options=["--network", "shared", "-v", f"{base}:/home/builder/.pi/agent:rw",
+                             "-v", "old:/root/.pi/agent:rw", "-v", "custom:/custom:ro"],
+                    pi_profiles={"isolated_access": str(profile)})
+    (custom / "podman.json").write_text(json.dumps({"plot": original}))
+    candidate = dict(name="plot", stage=1, model="solar", stage_model={"1": "model-a"},
+                     stage_thinking={"1": "high"}, stage_access={"1": "isolated_access"})
+    choices = candidate_runner.profile_access(original, "base", "pi")
+    assert choices["isolated_access"]["models"] == ["model-a"]
+    assert "private-token" not in json.dumps(choices) and str(tmp_path) not in json.dumps(choices)
+    assert "isolated_access" not in candidate_runner.profile_access(original, "base", "vibe")
+    args, argv = candidate_runner.prepare(tmp_path, project, candidate)[3:5]
+    assert args[args.index("--env-file") + 1] == str(secret)
+    assert argv[1:5] == ["--provider", "isolated", "--model", "model-a"]
+    assert "custom:/custom:ro" in args and "shared" in args
+    assert not any(str(base) in arg or "old:" in arg or "private-token" in arg for arg in args)
+    for name in ("models.json", "settings.json"):
+        assert f"{profile}/{name}:/home/builder/.pi/agent/{name}:ro" in args
+    with pytest.raises(HTTPException):
+        candidate_runner.prepare(tmp_path, project, {**candidate, "stage_model": {}})
+    secret.chmod(0o644)
+    assert "isolated_access" not in candidate_runner.profile_access(original, "base", "pi")
+    assert "litellm_api" in candidate_runner.profile_access(original, "base", "pi")

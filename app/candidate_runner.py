@@ -121,6 +121,41 @@ def oauth_option(profile, platform):
         return profile.get("access", {}).get("mistral_oauth")
 
 
+def installed_pi_profile(directory):
+    """Read an operator-installed profile without exposing its environment to clients."""
+    folder = Path(directory)
+    if not folder.is_absolute() or not all((folder / f).is_file() for f in
+                                           ("settings.json", "models.json", "access.json", ".env")):
+        raise ValueError("Incomplete Pi profile")
+    if (folder / ".env").stat().st_mode & 0o077:
+        raise ValueError("Pi credentials must be private")
+    settings = json.loads((folder / "settings.json").read_bytes())
+    catalog = json.loads((folder / "models.json").read_bytes())["providers"]
+    provider = settings["defaultProvider"]
+    if set(catalog) != {provider}:
+        raise ValueError("Expected one provider in the selected Pi profile")
+    config = json.loads((folder / "access.json").read_bytes())["pi"]["litellm_api"]
+    models = [m["id"] for m in catalog[provider]["models"]]
+    if settings["defaultModel"] not in models:
+        raise ValueError("Missing default Pi model")
+    return dict(label=config["label"], models=models, thinking=config.get("thinking"), pi_provider=provider)
+
+
+def pi_options(options, folder):
+    """Keep container resources and workspace settings, excluding previous Pi credentials."""
+    result = []
+    pairs = iter(options)
+    for arg in pairs:
+        if arg != "-v":
+            result.append(arg)
+            continue
+        volume = next(pairs)
+        target = volume.split(":")[1]
+        if not any(target == home or target.startswith(home + "/") for home in (PI_HOME, "/root/.pi")):
+            result.extend(["-v", volume])
+    return [*result, "-v", f"{folder}/settings.json:{PI_HOME}/agent/settings.json:ro"]
+
+
 def profile_access(profile, provider, platform):
     catalog = Path(profile["models"])
     file = catalog.with_name("access.json")
@@ -152,6 +187,15 @@ def profile_access(profile, provider, platform):
         if definition.get("thinking"):
             option["thinking"] = definition["thinking"]
         choices[key] = option
+    if platform == "pi":
+        for key, folder in profile.get("pi_profiles", {}).items():
+            if key in configured or key in profile.get("key_files", {}):
+                raise HTTPException(409, "Conflicting Pi access ID")
+            try:
+                choices[key] = installed_pi_profile(folder)
+            except (OSError, KeyError, ValueError, TypeError):
+                # Missing optional credentials must not prevent use of the main profile.
+                continue
     return choices
 
 
@@ -197,6 +241,12 @@ def prepare(root, project, candidate, *, scheme=False):
     access = candidate.get("stage_access", {}).get(stage_key, "litellm_api")
     effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
     selected = validate_access(profile, provider, platform, access, model, effort)
+    if selected.get("pi_provider"):
+        folder = Path(profile["pi_profiles"][access])
+        provider = selected["pi_provider"]
+        env = folder / ".env"
+        profile = dict(profile, models=str(folder / "models.json"), options=pi_options(profile["options"], folder))
+        profile.pop("catalog_mount", None)
     native = selected.get("provider")
     if native:
         provider = native

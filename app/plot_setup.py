@@ -108,6 +108,8 @@ def create(root, source, project, item):
         elif arg.startswith(("--systemd=", "--cpus=")):
             options.append(arg)
     profile = dict(name="blender_" + name, workspace=str(workspace), models=template["models"], options=options)
+    if template.get("pi_profiles"):
+        profile["pi_profiles"] = template["pi_profiles"]
     entry = dict(name=name, plot=name, model=item.model, stage=item.stage, session_volume=project["name"]+"_"+name)
     if item.thinking:
         entry["thinking"] = item.thinking
