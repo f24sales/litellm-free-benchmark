@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import runner, results, audit
+from . import runner, results, audit, oneshot
 
 _guard = threading.RLock()
 _changed = threading.Condition(_guard)
@@ -98,6 +98,7 @@ def cancel(loop_id, scope, log_url=None):
                 else:
                     runner.stop_candidate(job["candidate"], job["log_url"].rsplit("/", 1)[1])
                 _cancelled_logs.add(job["log_url"])
+                state["cancelled_logs"] = sorted(_cancelled_logs)
         _changed.notify_all()
         _save(state)
         return state
@@ -175,8 +176,10 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
             raise HTTPException(409, "Another loop is already running")
         deselected = _read().get("deselected", [])
         queue = []
+        durable = True
         for name in dict.fromkeys(projects):
             project = runner.load_project(name)
+            durable = oneshot.enabled(project) and durable
             available = {candidate["name"] for candidate in project["candidates"]}
             wanted = available - {item["candidate"] for item in deselected if item["project"] == name}
             if candidates is not None:
@@ -197,6 +200,7 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
             raise HTTPException(400, "Select at least one candidate")
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
+        state["durable"] = durable
         state["queue_size"] = len(queue)
         state["queue"] = queue
         state["deselected"] = deselected
@@ -354,12 +358,27 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, 
         return {"max_containers": maximum}
 
 
-def _execute(state, candidates, position=0):
+def recover():
+    """Reconnect to user jobs before the first socket request can start another loop."""
+    global _active, _cancel_loop
+    with _changed:
+        state = _read()
+        handles = oneshot.recover(state)
+        if state.get("status") != "running" or not state.get("durable"):
+            return
+        _active = True
+        _cancel_loop = state.get("cancelling") == "loop"
+        _cancelled_logs.update(state.get("cancelled_logs", []))
+        threading.Thread(target=_execute, args=(state, state["queue"], state.get("position", 0), handles),
+                         daemon=True).start()
+
+
+def _execute(state, candidates, position=0, recovered=None):
     global _active
-    active = {}
-    rounds_by_candidate = {pair: position // len(candidates) for pair in map(tuple, candidates)}
-    state.update(queue=candidates, position=position, active_runs=[])
-    failure = None
+    active = {job["slot"]: job for job in state.get("active_runs", [])} if recovered is not None else {}
+    rounds_by_candidate = state.setdefault("candidate_rounds", {})
+    state.update(queue=candidates, position=position)
+    failure = state.get("failure")
 
     def persist(*, withdrawn=None, **fields):
         disk = _read()
@@ -368,6 +387,7 @@ def _execute(state, candidates, position=0):
                 state[key] = disk[key]
         state["once_limit"] = disk.get("once_limit")
         state["active_runs"] = list(active.values())
+        state["cancelled_logs"] = sorted(_cancelled_logs)
         if active:
             state.update(next(iter(active.values())))
         state.update(fields)
@@ -375,12 +395,49 @@ def _execute(state, candidates, position=0):
             withdraw(state, withdrawn)
         _save(state)
 
-    def perform(job):
+    def observe(job, handle):
+        row = handle.state
+        with _changed:
+            job.update({k: row["settings"][k] for k in ("model", "platform", "stage", "access", "thinking")})
+            job.update(unit=row["unit"], log_url="/api/logs/" + row["run_id"] + ".log",
+                       step_started=row["started"], phase=row["phase"])
+            persist()
+
+        def progress(phase, detail):
+            with _changed:
+                job.update(phase=phase, collection_progress=detail)
+                persist()
+
+        code = handle.wait(progress)
+        with _changed:
+            if _cancel_loop:
+                return
+            if job["log_url"] in _cancelled_logs:
+                return
+            if code:
+                job.update(phase=handle.state["phase"])
+                raise HTTPException(502, handle.state.get("detail", "User OneShot failed."))
+            entry = handle.state["entry"]
+            job["output"] = entry["path"]
+            return entry
+
+    def perform(job, restoring=False):
         nonlocal failure
         name, cand = job["project"], job["candidate"]
         reason = None
         audit_id = None
+        entry_to_commit = None
+        managed = False
         try:
+            if restoring:
+                handle = recovered.get(job["slot"])
+                if handle:
+                    audit_id = handle.state["run_id"]
+                    managed = True
+                    entry_to_commit = observe(job, handle)
+                    return
+                if job.get("log_url"):
+                    raise HTTPException(409, "Run record unavailable. The agent will not be started twice.")
             predecessor = _retiring
             if predecessor and job["slot"] == 1:
                 predecessor.observe(job, persist)
@@ -395,8 +452,21 @@ def _execute(state, candidates, position=0):
             candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
             if candidate is None:
                 raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
+            if oneshot.enabled(project):
+                with _changed:
+                    if _cancel_loop:
+                        return
+                    started, handle = runner.start_candidate(name, cand, project_snapshot=project,
+                        scheme=state.get("scheme", False), assignment=dict(loop_id=state["id"],
+                        round=job["round"], slot=job["slot"]))
+                    audit_id = started["run_id"]
+                    job.update(log_url="/api/logs/" + started["log"], unit=started["unit"])
+                    persist()
+                managed = True
+                entry_to_commit = observe(job, handle)
+                return
             workspace = runner.child(project["roots"]["workspace"], candidate["workspace"])
-            with _git:
+            with _git, oneshot.git_lock():
                 repo = None if predecessor and not predecessor.done.is_set() else results.private_repo(project)
             before = results.inventory(workspace)
             with _changed:
@@ -437,7 +507,7 @@ def _execute(state, candidates, position=0):
                         started=started["started"], finished=now(), round=job["round"])
             if repo is None:
                 predecessor.done.wait()
-            with _git:
+            with _git, oneshot.git_lock():
                 if repo is None:
                     repo = results.private_repo(project, sync=False)
                 with _changed:
@@ -481,6 +551,13 @@ def _execute(state, candidates, position=0):
                     audit.record(audit_id, "outcome", "Cancellation requested", "cancelled", cancelled=True)
                 elif reason:
                     audit.record(audit_id, "outcome", job["phase"], "failed", failed_phase=job["phase"])
+                # Save the receipt and retire its slot in the same scheduler write.
+                if managed and not _cancel_loop:
+                    if cancelled:
+                        state["skipped"] = state.get("skipped", 0) + 1
+                    elif entry_to_commit:
+                        state["completed"] += 1
+                        state["recent"] = (state["recent"] + [entry_to_commit])[-10:]
                 _cancelled_logs.discard(job.get("log_url"))
                 del active[job["slot"]]
                 infinite = (reason is not None or cancelled) and _read().get("mode") == "infinite"
@@ -496,16 +573,21 @@ def _execute(state, candidates, position=0):
     with _changed:
         try:
             persist()
+            for existing in list(active.values()):
+                threading.Thread(target=perform, args=(existing, True), daemon=True).start()
             while True:
                 persist()
                 ready = [] if _cancel_loop or failure else upcoming(state, parallel_limit(state))
                 for name, cand in ready:
                     position = state["position"]
-                    rounds_by_candidate[name, cand] = rounds_by_candidate.get((name, cand), 0) + 1
-                    job = dict(slot=position + 1, project=name, candidate=cand, round=rounds_by_candidate[name, cand],
+                    key = f"{name}/{cand}"
+                    rounds_by_candidate[key] = rounds_by_candidate.get(key, 0) + 1
+                    job = dict(slot=position + 1, project=name, candidate=cand, round=rounds_by_candidate[key],
                                phase="Preparing", step_started=now(), log_url=None, stage=None, model=None, output=None)
                     active[position + 1] = job
                     state["position"] += 1
+                    # Persist the slot before dispatch. Recovery matches it to its immutable run record.
+                    persist()
                     try:
                         threading.Thread(target=perform, args=(job,), daemon=True).start()
                     except RuntimeError:

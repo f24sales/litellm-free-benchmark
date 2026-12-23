@@ -166,6 +166,7 @@ class Request(socketserver.StreamRequestHandler):
 
 
 def serve():
+    loops.recover()
     with socketserver.ThreadingUnixStreamServer("", Request, bind_and_activate=False) as server:
         server.socket.close()
         server.socket = socket.socket(fileno=3)

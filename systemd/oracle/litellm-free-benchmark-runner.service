@@ -15,3 +15,5 @@ ExecStart=/home/ubuntu/f24sales/litellm-free-benchmark/venv/bin/python -m app.br
 NoNewPrivileges=yes
 PrivateTmp=yes
 UMask=0077
+Restart=on-failure
+RestartSec=3

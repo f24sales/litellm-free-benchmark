@@ -1,7 +1,6 @@
 """litellm-free-benchmark orchestrator.
 
-Sequential Pi/Blender container orchestrator.
-One container, one render at a time. Podman actions are an allowlist,
+Rootless Pi and Vibe benchmark coordinator. Podman actions are an allowlist,
 never free shell. Projects and candidates are JSON presets on disk.
 """
 import hashlib
@@ -71,7 +70,7 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
-                    if k in ("remove_container_after_run", "session_mode"):
+                    if k in ("remove_container_after_run", "session_mode", "execution"):
                         continue  # The private project owns its lifecycle policy.
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
@@ -179,6 +178,13 @@ def run_log(cand=None, lines: int = 100):
 
 def record_completion(proc, event, context=None, started_at=None):
     code = proc.wait()
+    record_exit(code, event, started_at)
+    if code == 0 and context:
+        from .gallery_job import completed_plan
+        completed_plan(*context)
+
+
+def record_exit(code, event, started_at):
     finished = datetime.now(timezone.utc)
     stamp = finished.isoformat()
     if started_at:
@@ -188,13 +194,9 @@ def record_completion(proc, event, context=None, started_at=None):
     with event.open("a") as stream:
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
-    if code == 0 and context:
-        from .gallery_job import completed_plan
-        completed_plan(*context)
-
 
 def public_project(project):
-    return {"name": project["name"], "session_mode": session_mode(project),
+    return {"name": project["name"], "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
         {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
@@ -282,6 +284,8 @@ def stop_candidate(cand, log, *, direct=False):
             raise HTTPException(409, "Candidate run has changed")
         if run["proc"].poll() is not None:
             return
+        if hasattr(run["proc"], "stop"):
+            return run["proc"].stop()
         if run["disposable"]:
             unit = "benchmark-pi-" + safe_id(run["container"]) + ".service"
             for attempt in range(50):
@@ -324,7 +328,8 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
     return response
 
 
-def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False):
+def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False, assignment=None):
+    from . import oneshot
     safe_id(cand)
     proj = project_snapshot if project_snapshot is not None else load_project(name)
     c = next((x for x in proj["candidates"] if x["name"] == cand), None)
@@ -342,8 +347,10 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         remove = proj.get("remove_container_after_run", False)
         if type(remove) is not bool:
             raise HTTPException(409, "remove_container_after_run must be a boolean")
+        durable = oneshot.enabled(proj)
         if dry_run:
             return {"candidate": cand, "container": container, "platform": platform, "model": model,
+                    "execution": proj.get("execution"),
                     "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
@@ -364,26 +371,38 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
             audit.record(logpath.stem, "prompt", "Launch arguments fingerprint", "recorded",
                          prompt_sha256=hashlib.sha256(json.dumps(argv).encode()).hexdigest())
         with open(logpath, "ab") as logfile:
-            if remove:
+            if durable:
+                proc = oneshot.launch(plan, proj, c, logpath, started_at,
+                                      dict(selected, can_cancel_direct=direct), assignment)
+                selected["unit"] = proc.state["unit"]
+            elif remove:
                 proc = launch_disposable(plan, logfile, ephemeral=ephemeral)
             else:
                 ensure_runner(PODMAN, plan)
                 proc = subprocess.Popen(pi_command(PODMAN, container, argv),
                                         stdout=logfile, stderr=subprocess.STDOUT)
-        event = logpath.with_suffix(".event")
-        event.write_text(f"{started_at.isoformat()} started {stage.name}\n")
-        context = (name, proj, c) if stage.name == "stage0.txt" else None
-        threading.Thread(target=record_completion, args=(proc, event, context, started_at), daemon=True).start()
+        if not durable:
+            event = logpath.with_suffix(".event")
+            event.write_text(f"{started_at.isoformat()} started {stage.name}\n")
+            context = (name, proj, c) if stage.name == "stage0.txt" else None
+            threading.Thread(target=record_completion, args=(proc, event, context, started_at), daemon=True).start()
         _running[cand] = {"proc": proc, "started": started_at,
                           "project": name, "stage": c.get("stage"),
                           "direct": direct,
                           "settings": dict(selected, can_cancel_direct=direct),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "run_id": logpath.stem, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
+    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name,
+            "unit": selected.get("unit"), "started": started, "run_id": logpath.stem, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
 
 
 def publish(name: str, cand: str):
+    from .oneshot import git_lock
+    with git_lock():
+        return _publish(name, cand)
+
+
+def _publish(name, cand):
     proj = load_project(name)
     safe_id(cand)
     if cand not in {row["name"] for row in proj["candidates"]}:

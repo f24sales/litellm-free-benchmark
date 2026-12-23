@@ -92,9 +92,13 @@ def pi_command(podman, container, argv):
 def main():
     podman = sys.argv[1]
     plan = json.load(sys.stdin)
-    cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     ephemeral = "--ephemeral" in sys.argv
     run_id = sys.argv[sys.argv.index("--run-id") + 1] if "--run-id" in sys.argv else None
+    return execute(podman, plan, ephemeral, run_id)
+
+
+def execute(podman, plan, ephemeral, run_id):
+    cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     feed = cidfile.with_name("activity.json")
     if ephemeral:
         feed.write_text(json.dumps({"audit": run_id} if run_id else []))

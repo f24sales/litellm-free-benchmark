@@ -79,3 +79,44 @@ valid default model, and `access.json` with a `pi.litellm_api` label
 and optional thinking levels. Use the access ID in `stage_access`.
 Only the selected environment is injected. Only the two Pi configuration
 files are mounted read-only. Vibe keeps its existing access options.
+
+### Project-owned user OneShots
+
+Use this block alongside `"remove_container_after_run": true` in the private
+`projects/<project>/project.json` to run a disposable candidate independently
+of the broker. Omit the block to keep the previous execution behavior.
+
+```json
+{
+  "execution": {
+    "type": "systemd-oneshot",
+    "user": true,
+    "collect": true,
+    "resume_monitoring": true
+  }
+}
+```
+
+The runner validates this exact preset. Host overrides cannot replace it.
+The project does not supply a unit command. The user manager must be running
+and linger must be enabled for the deployment account. Each launch creates
+`benchmark-<project>-<candidate>-<UTC timestamp>.service` via
+`systemd-run --user --collect --service-type=oneshot`. The user unit owns
+the agent, configured renders, container cleanup, snapshot, private Git
+commit and push. This also applies to direct candidate launches. Failed
+agents skip publication. A shared file lock serializes private Git writes.
+The configured session mode is independent of the unit lifetime.
+
+Use `systemctl --user list-units 'benchmark-*.service'` to see active jobs.
+A running OneShot can show as activating. Read the unit name and launch ID
+from the health response. The private control records are in
+`data/oneshots/<run_id>.json`. A separate mode-0600 plan is consumed at
+worker startup. No prompt or key is passed in the unit command line.
+Audit events and commit receipts remain available after unit collection.
+
+When the broker restarts, it restores direct runs and matches loop slots to
+worker records before serving requests. Loops made entirely of OneShot
+projects can resume scheduling, including when a job finished during downtime.
+Jobs from the previous runner version must finish before the first upgrade.
+Stopping a unit or rebooting the host interrupts the corresponding job.
+A missing worker without a final receipt is reported as failed.

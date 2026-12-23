@@ -14,6 +14,7 @@ class Message(BaseModel):
 
 
 class RunningCandidate(Message):
+    unit: str | None = None
     candidate: str
     container: str
     started: datetime
@@ -55,7 +56,15 @@ class Candidate(Message):
     data_available: bool
 
 
+class Execution(Message):
+    type: Literal["systemd-oneshot"]
+    user: Literal[True]
+    collect: Literal[True]
+    resume_monitoring: Literal[True]
+
+
 class Project(Message):
+    execution: Execution | None = None
     name: str
     session_mode: Literal["persistent", "ephemeral"]
     has_prompt: bool
