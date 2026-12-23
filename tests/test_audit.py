@@ -163,6 +163,20 @@ def test_jsonl_follow_and_final_drain(tmp_path):
         assert json.loads(result)["message"]["toolCallId"] == "t"
 
 
+def test_render_view_is_cleared_between_preview_and_agent():
+    audit.append(RUN, "phase", "Preview", "started")
+    audit.append(RUN, "render", "Rendering garden", "started", view="garden")
+    assert audit.page(RUN)["summary"]["render_view"] == "garden"
+    audit.append(RUN, "phase", "Run Vibe", "started")
+    audit.append(RUN, "render", "Rendering top", "started", view="top")
+    assert "render_view" not in audit.page(RUN)["summary"]
+    audit.append(RUN, "phase", "Render export", "started")
+    audit.append(RUN, "render", "Rendering lake", "started", view="lake")
+    assert audit.page(RUN)["summary"]["render_view"] == "lake"
+    audit.append(RUN, "exit", "Process exited", "failed", exit_code=1)
+    assert "render_view" not in audit.page(RUN)["summary"]
+
+
 def test_api_mcp_and_legacy_share_events(monkeypatch):
     monkeypatch.setattr(main, "BEARER", "test-only")
     for mod in (main, control_mcp):

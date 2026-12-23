@@ -212,6 +212,10 @@ class AuditIndex:
         if self.summaries.get(run_id, (None,))[0] != stamp:
             self.summaries[run_id] = (stamp, audit.page(run_id, limit=1)["summary"])
         summary = self.summaries[run_id][1]
+        if "active_phase" in summary:
+            row.pop("render_view", None)
+            if summary.get("render_view") and row.get("status") == "running":
+                row["render_view"] = summary["render_view"]
         for key in (
             "candidate",
             "project",

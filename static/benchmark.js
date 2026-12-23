@@ -637,7 +637,10 @@ function renderActions(s) {
     [s.direct ? "API run" : "Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
   const failedRun = s.failed_runs?.find(job => job.slot === s.slot);
   const lastPhase = failedRun?.phase || s.phase;
-  const phase = actions.indexOf(lastPhase === "Running Vibe" ? "Running Pi" : lastPhase);
+  const step = ["Prepare renderer", "Start container", "Preview"].includes(lastPhase) ? "Preparing"
+    : ["Run Vibe", "Run Pi", "Running Vibe"].includes(lastPhase) ? "Running Pi"
+    : ["Render export", "Container cleanup"].includes(lastPhase) ? "Collecting output" : lastPhase;
+  const phase = actions.indexOf(step);
   const completed = s.status === "succeeded";
   const stopped = ["failed", "interrupted"].includes(s.status);
   for (const [i, id] of actionIds.entries()) {

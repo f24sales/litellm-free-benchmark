@@ -356,9 +356,6 @@ def main():
                 if (job["phase"] == "Collecting output" and outgoing.get("id") == state["id"]
                         and outgoing.get("status") == "running" and job.get("slot", 1) != 1):
                     waiting[log] = outgoing["candidate"]
-                view = render_step(STATE.parent / "logs" / Path(log).name)
-                if view:
-                    views[log] = view
                 key = log
                 run_id = audit.from_log(log)
                 stamp = log.rsplit("-", 1)[-1]
@@ -393,7 +390,14 @@ def main():
                     session = None
                 current[key] = (activity, session)
                 try:
-                    logs[log] = audit.page(run_id, limit=12)["events"]
+                    page = audit.page(run_id, limit=12)
+                    logs[log] = page["events"]
+                    summary = page["summary"]
+                    view = summary.get("render_view")
+                    if "active_phase" not in summary:
+                        view = render_step(STATE.parent / "logs" / Path(log).name)
+                    if view:
+                        views[log] = view
                 except (ValueError, OSError):
                     logs[log] = []
                 if logs[log] and job.get("round") and job.get("project"):

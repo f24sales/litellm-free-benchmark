@@ -101,6 +101,11 @@ def page(run_id, offset=None, limit=100):
             summary["last_http_code"] = entry.get("http_code")
         if kind == "error":
             summary["last_error"] = entry["action"]
+        if kind in ("phase", "exit", "publication", "outcome"):
+            summary.pop("render_view", None)
+            summary["active_phase"] = entry["action"] if kind == "phase" and entry["status"] == "started" else None
+        if kind == "render" and summary.get("active_phase") in ("Preview", "Render export"):
+            summary["render_view"] = entry.get("view")
         if kind == "phase" and entry["status"] == "failed" and not worker_failure:
             worker_failure = entry["action"]
         if offset is None or offset <= total < offset + limit:
