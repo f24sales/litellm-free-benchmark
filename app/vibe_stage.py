@@ -59,7 +59,9 @@ def main():
     if exists:
         configure(session, alias, effort or None)
     if prompt:
-        args = [cli, "--resume", session] if exists else [cli, "--session-id", session, "--model", alias]
+        args = [cli, "--resume", session] if exists else [cli, "--session-id", session]
+        if not exists and alias:
+            args.extend(["--model", alias])
         if effort and not exists:
             args.extend(["--thinking", effort])
         if prompt[1:] == ["--review"]:

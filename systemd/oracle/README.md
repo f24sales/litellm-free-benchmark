@@ -59,3 +59,14 @@ a `provider` and a list of model IDs in `models` and appear when the
 profile's `auth.json` contains that provider's credential. Mistral Vibe
 subscription access uses the installed `mistral_oauth` connection.
 The access list returned to the browser contains labels and model choices.
+
+For a generic subscription choice, set `agent.vibe_subscription_default`
+in the private project's `tasks.json` to the logical model label. New
+ephemeral OAuth sessions using that label load the signed-in account's
+catalog and retain the stage's thinking effort. Other model pins,
+resumed sessions and API connections keep their existing settings.
+
+To reconcile existing closed audits after fetching the private repository,
+run `python3 -m app.reconcile_audits ../litellm-free-benchmark-private`
+from this checkout as the runner user. This appends verified commit IDs
+and known diagnoses only. Historical timelines remain marked partial.

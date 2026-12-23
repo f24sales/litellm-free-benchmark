@@ -1,0 +1,5 @@
+# The authenticated catalog selects the subscription's runnable default.
+active_model = ""
+enable_model_catalog = true
+enable_telemetry = false
+enable_update_checks = false

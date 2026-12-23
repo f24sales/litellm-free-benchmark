@@ -59,6 +59,15 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
         if access == "mistral_oauth":
             assert "/saved/sessions:/home/builder/.vibe/logs/session:rw" in persistent[3]
             assert "credentials:/home/builder/.vibe:nocopy" in args
+            monkeypatch.setenv("ORCHESTRATOR_PROJECTS", str(settings.parent))
+            (settings / "tasks.json").write_text(json.dumps({"agent": {"vibe_subscription_default": "test"}}))
+            fresh = candidate_runner.prepare(tmp_path, project, candidate)
+            assert fresh[4][3:5] == ["", "medium"]
+            assert any("vibe_subscription.toml:/home/builder/.vibe/config.toml:ro" in arg for arg in fresh[3])
+            assert "--env-file" not in fresh[3]
+            resumed = candidate_runner.prepare(tmp_path, {**project, "session_mode": "persistent"}, candidate)
+            assert resumed[4][3] == "test"
+            assert "/profile/config.toml:/home/builder/.vibe/config.toml:ro" in resumed[3]
         else:
             assert "demo_plot_vibe:/home/builder/.vibe:nocopy" in persistent[3]
     config = dict(review_prompt="review.txt", attach_images=[],
@@ -120,3 +129,23 @@ def test_project_owns_session_policy(tmp_path, monkeypatch):
         runner.session_mode({"session_mode": "ephemeral"})
     with pytest.raises(HTTPException):
         runner.session_mode({"session_mode": "typo"})
+
+
+@pytest.mark.parametrize("alias", ["", "pinned"])
+def test_subscription_command_preserves_effort_and_uses_no_api_key(tmp_path, monkeypatch, alias):
+    from app import vibe_stage
+
+    session = str(uuid4())
+    monkeypatch.setenv("BENCHMARK_VIBE_OAUTH", "1")
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path))
+    monkeypatch.setenv("MISTRAL_API_KEY", "unused")
+    monkeypatch.setattr(vibe_stage.sys, "argv", ["stage", session, alias, "high", "build", "--review"])
+    with patch.object(vibe_stage.os, "execvp") as execute:
+        vibe_stage.main()
+        _, argv = execute.call_args.args
+        assert ("--model" in argv) == bool(alias)
+        if alias:
+            assert argv[argv.index("--model") + 1] == alias
+        assert argv[argv.index("--thinking") + 1] == "high"
+        assert "--resume" not in argv and "/review" in argv
+        assert "MISTRAL_API_KEY" not in vibe_stage.os.environ

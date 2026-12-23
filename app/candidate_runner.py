@@ -275,9 +275,18 @@ def prepare(root, project, candidate, *, scheme=False):
             session = str(UUID(profile["vibe_session"])) if profile.get("vibe_session") else str(uuid5(NAMESPACE_URL, volume_name))
         if oauth:
             provider = oauth["models"][model]
+            config_file = oauth["config"]
+            tasks = instructions / "tasks.json"
+            if ephemeral and tasks.is_file() and not tasks.is_symlink():
+                # Only the project's generic subscription choice follows Vibe's
+                # account catalog. Preserve explicit pins and resumed sessions.
+                agent = json.loads(tasks.read_bytes()).get("agent", {})
+                if agent.get("vibe_subscription_default") == model:
+                    provider = ""
+                    config_file = Path(__file__).with_name("vibe_subscription.toml")
             args.extend(["-e", "BENCHMARK_VIBE_OAUTH=1",
                          "-v", f"{safe_id(oauth['volume'])}:/home/builder/.vibe:nocopy",
-                         "-v", f"{oauth['config']}:/home/builder/.vibe/config.toml:ro"])
+                         "-v", f"{config_file}:/home/builder/.vibe/config.toml:ro"])
             if not ephemeral:
                 args.extend(["-v", f"{oauth['sessions']}:/home/builder/.vibe/logs/session:rw"])
         else:
