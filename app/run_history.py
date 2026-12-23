@@ -3,6 +3,11 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import time
+import logging
+
+from . import audit
+from .audit_index import AuditIndex
 
 EVENT = re.compile(r"([a-zA-Z0-9_-]+)-(\d{8}T\d{6}Z)\.event")
 START = re.compile(r"(\S+) started (stage\d+\.txt)")
@@ -34,7 +39,7 @@ def manifests(data):
             item = json.loads(path.read_bytes())
             key = (item["candidate"], int(datetime.fromisoformat(item["started"]).timestamp()))
             index[key] = dict(project=item["project"], model=item["model"], round=item["round"],
-                              files=len(item.get("files", [])), output=path.parent.relative_to(data).as_posix())
+                              files=len(item.get("files", [])), artifacts=item.get("files", []), output=path.parent.relative_to(data).as_posix())
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return index
@@ -63,7 +68,8 @@ def read_event(path, metadata):
 
 
 class RunHistory:
-    def __init__(self, data: Path, destination: Path):
+    def __init__(self, data: Path, destination: Path, *, collect=False):
+        self.collector = AuditIndex(data) if collect else None
         self.data = data
         self.destination = destination
         self.signature = None
@@ -101,7 +107,22 @@ class RunHistory:
                     row["render_view"] = view
             elif url in failed:
                 row["status"] = "failed"
+            artifacts = row.pop("artifacts", [])
+            if self.collector:
+                try:
+                    self.collector.sync(row, job, state, artifacts)
+                except (ValueError, OSError, TypeError):
+                    logging.exception("Could not reconcile a run audit")
             index.append(row)
+        if self.collector:
+            known = {audit.from_log(row["log_url"]) for row in index}
+            index.extend(self.collector.archived(known))
+            index.sort(key=lambda r:r["started"], reverse=True)
+        if self.collector and time.monotonic() >= self.collector.sweep:
+            self.collector.sweep = time.monotonic() + 3600
+            audit.expire({audit.from_log(url) for url in active if url})
+            self.collector.cache = {r["run_id"]:self.collector.cache[r["run_id"]] for r in index
+                                    if r.get("run_id") in self.collector.cache}
         content = json.dumps(index)
         if getattr(self, "published", None) != content:
             temp = self.destination.with_suffix(".tmp")

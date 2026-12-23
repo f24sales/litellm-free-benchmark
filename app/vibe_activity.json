@@ -13,6 +13,7 @@
     "process.start": "bash",
     "file_system.read_file": "read",
     "file_system.write_file": "write",
+    "file_system.edit": "edit",
     "file_system.search_replace": "edit",
     "file_system.grep": "grep"
   }

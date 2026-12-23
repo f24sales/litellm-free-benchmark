@@ -1,6 +1,7 @@
 """Publish a rolling, sanitized view of tool activity for the current benchmark run."""
 from collections import deque
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from . import audit
 from .run_history import RunHistory, render_step
 from .rpc import exchange
 from .run_map import direct_jobs, recover_settings
@@ -70,10 +72,31 @@ def tool_label(call):
 
 
 class Activity:
-    def __init__(self):
+    def __init__(self, run_id=None):
+        self.run_id = run_id
+        self.recorded = None
         self.events = deque(maxlen=12)
         self.pending = {}
         self.offset = 0
+
+    def emit(self, event, call_id=None, tool=None):
+        self.events.append(event)
+        if self.run_id:
+            fields = {}
+            if call_id:
+                fields["call_id"] = hashlib.sha256(str(call_id).encode()).hexdigest()[:16]
+            if isinstance(tool, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", tool) and not SENSITIVE.search(tool):
+                fields["tool"] = tool
+            if self.recorded is None:
+                path = audit.location(self.run_id)
+                self.recorded = {(e.get("call_id"), e["at"], e["status"]) for e in audit.events(path)
+                                 if e["kind"] == "tool"} if path.exists() else set()
+            key = (fields.get("call_id"), event["at"], event["status"])
+            if key[0] and key in self.recorded:
+                return
+            if key[0]:
+                self.recorded.add(key)
+            audit.record(self.run_id, "tool", **event, **fields)
 
     def consume(self, entry):
         message = entry.get("message") or {}
@@ -86,18 +109,29 @@ class Activity:
                 return
         except ValueError:
             return
+        if entry.get("type") == "model_change":
+            model = entry.get("modelId")
+            if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9_./:+~-]{1,140}", model) and not SENSITIVE.search(model):
+                audit.record(self.run_id, "model", "Agent selected " + model, "observed", at=when.isoformat(), model_id=model)
+        if entry.get("type") == "model_error":
+            code = entry.get("http_code")
+            if type(code) is int and 400 <= code <= 599:
+                audit.record(self.run_id, "http", f"HTTP {code}", "failed", at=when.isoformat(), http_code=code)
+            else:
+                audit.record(self.run_id, "error", "Agent reported a model error", "failed", at=when.isoformat())
         role = message.get("role")
         if role == "assistant":
             for call in message.get("content", []):
                 if not isinstance(call, dict) or call.get("type") != "toolCall":
                     continue
                 label = tool_label(call)
-                self.pending[call.get("id")] = label
-                self.events.append(dict(at=when.isoformat(), action=label, status="requested"))
+                self.pending[call.get("id")] = (label, when)
+                self.emit(dict(at=when.isoformat(), action=label, status="requested"), call.get("id"), call.get("name"))
         elif role == "toolResult":
-            label = self.pending.pop(message.get("toolCallId"), "Tool call")
-            self.events.append(dict(at=when.isoformat(), action=label,
-                                    status="failed" if message.get("isError") else "completed"))
+            label, begin = self.pending.pop(message.get("toolCallId"), ("Tool call", None))
+            elapsed = {"duration_ms": round((when-begin).total_seconds()*1000)} if begin and when >= begin else {}
+            self.emit(dict(at=when.isoformat(), action=label, **elapsed,
+                           status="failed" if message.get("isError") else "completed"), message.get("toolCallId"))
 
     def read_new(self, session):
         with session.open("rb") as stream:
@@ -199,8 +233,8 @@ VIBE_SCHEMA = json.loads(Path(__file__).with_name("vibe_activity.json").read_byt
 
 
 class VibeActivity(Activity):
-    def __init__(self, started):
-        super().__init__()
+    def __init__(self, started, run_id=None):
+        super().__init__(run_id)
         self.started_ms = started.timestamp() * 1000
         self.segment = None
         self.seen = deque(maxlen=128)
@@ -226,8 +260,12 @@ class VibeActivity(Activity):
             self.seen.append(key)
             name = VIBE_SCHEMA["tools"].get(detail.get("toolName"))
             label = tool_label({"name": name, "arguments": detail.get("input")})
-            self.events.append(dict(at=datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat(),
-                                    action=label, status=status))
+            if status == "requested":
+                self.pending[entry.get("id")] = stamp
+            begin = self.pending.pop(entry.get("id"), None) if status != "requested" else None
+            elapsed = {"duration_ms":stamp-begin} if begin and stamp>=begin else {}
+            self.emit(dict(at=datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat(),
+                           action=label, status=status, **elapsed), entry.get("id"), detail.get("toolName"))
 
     def follow(self, journal):
         for segment in sorted(journal.glob("*.jsonl")):
@@ -271,6 +309,8 @@ def observed_jobs(state, previous):
     health = exchange("health", {}, 3).get("result")
     if health is None:
         raise OSError("Runner unavailable")
+    running = {r["log_url"]:r for r in health["running"]}
+    active = [{**running.get(j.get("log_url"), {}), **j} for j in active]
     direct = {}
     for job in direct_jobs(health, active, previous):
         url = job["log_url"]
@@ -285,7 +325,7 @@ def observed_jobs(state, previous):
 
 
 def main():
-    archive = RunHistory(STATE.parent, SNAPSHOT.with_name("runs.json"))
+    archive = RunHistory(STATE.parent, SNAPSHOT.with_name("runs.json"), collect=True)
     readers = {}
     published = None
     history = {}
@@ -320,6 +360,7 @@ def main():
                 if view:
                     views[log] = view
                 key = log
+                run_id = audit.from_log(log)
                 stamp = log.rsplit("-", 1)[-1]
                 started = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ.log").replace(tzinfo=timezone.utc)
                 if key in readers:
@@ -330,12 +371,20 @@ def main():
                 try:
                     feed = live_feed(job, started)
                     if feed is not None:
-                        activity.events.clear()
-                        activity.events.extend(feed)
+                        # New disposable jobs write their own audit before teardown.
+                        # Older jobs only have the rolling feed.
+                        if isinstance(feed, list):
+                            existing = list(activity.events)
+                            for event in feed:
+                                if event not in existing:
+                                    audit.record(run_id, "tool", **event)
+                            activity.events.clear()
+                            activity.events.extend(feed)
                     elif session is None:
                         session = (vibe_journal(job, started) if isinstance(activity, VibeActivity)
                                    else session_for(job, started, activity))
                     if feed is None and session:
+                        activity.run_id = run_id
                         if isinstance(activity, VibeActivity):
                             activity.follow(session)
                         else:
@@ -343,7 +392,10 @@ def main():
                 except (OSError, ValueError, KeyError, TypeError):
                     session = None
                 current[key] = (activity, session)
-                logs[log] = list(activity.events)
+                try:
+                    logs[log] = audit.page(run_id, limit=12)["events"]
+                except (ValueError, OSError):
+                    logs[log] = []
                 if logs[log] and job.get("round") and job.get("project"):
                     result_key = f"{job['project']}/{job['candidate']}/{job['round']}"
                     history[result_key] = logs[log]

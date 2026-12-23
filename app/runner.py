@@ -4,6 +4,7 @@ Sequential Pi/Blender container orchestrator.
 One container, one render at a time. Podman actions are an allowlist,
 never free shell. Projects and candidates are JSON presets on disk.
 """
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, session_mode, stage_files
+from . import audit
+from .audit_index import settings as audit_settings
 from .candidate_job import pi_command
 from .run_map import launch_settings
 
@@ -124,7 +127,7 @@ def health():
     running = [{**v.get("settings", {}), "candidate": k, "container": v["container"],
                 "started": v["started"].isoformat(),
                 "duration_s": int((now - v["started"]).total_seconds()),
-                "log": Path(v["log"]).name, "log_url": "/api/logs/" + Path(v["log"]).name}
+                "run_id": Path(v["log"]).stem, "log": Path(v["log"]).name, "log_url": "/api/logs/" + Path(v["log"]).name}
                for k, v in entries if v["proc"].poll() is None]
     return {"status": "ready", "running": running, "runtime": runtime()}
 
@@ -170,11 +173,15 @@ def run_log(cand=None, lines: int = 100):
     return {"candidate": latest.stem.rsplit("-", 1)[0], "log": latest.name, "lines": entries[-limit:]}
 
 
-def record_completion(proc, event, context=None):
+def record_completion(proc, event, context=None, started_at=None):
     code = proc.wait()
+    finished = datetime.now(timezone.utc)
+    stamp = finished.isoformat()
+    if started_at:
+        audit.record(event.stem, "exit", f"Process exited with code {code}", "failed" if code else "completed",
+                     at=stamp, finished=stamp, exit_code=code, duration_s=round((finished-started_at).total_seconds(), 3))
     detail = model_error(event.with_suffix(".log")) if code else None
     with event.open("a") as stream:
-        stamp = datetime.now(timezone.utc).isoformat()
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
     if code == 0 and context:
@@ -298,6 +305,7 @@ def launch_disposable(plan, logfile, *, ephemeral=False):
         "--property", f"ExecStopPost={PODMAN} rm --ignore --force --cidfile={cidfile}",
         "--", sys.executable, "-m", "app.candidate_job", PODMAN,
     ]
+    command.extend(["--run-id", Path(logfile.name).stem])
     if ephemeral:
         command.append("--ephemeral")
     # The prompt goes to the job on stdin, outside the unit definition.
@@ -342,6 +350,15 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
         if logpath.exists() or logpath.with_suffix(".event").exists():
             raise HTTPException(409, "Wait one second before restarting this candidate")
+        started_at = datetime.now(timezone.utc)
+        selected = launch_settings(name, c, stage.stem[5:])
+        audit.record(logpath.stem, "start", "Run started", "started", at=started_at.isoformat(),
+                     started=started_at.isoformat(), direct=direct, scheme=scheme, partial=False,
+                     session_mode=session_mode(proj), stage_sha256=hashlib.sha256(stage.read_bytes()).hexdigest(),
+                     **audit_settings(dict(selected, candidate=cand)))
+        if not remove:
+            audit.record(logpath.stem, "prompt", "Launch arguments fingerprint", "recorded",
+                         prompt_sha256=hashlib.sha256(json.dumps(argv).encode()).hexdigest())
         with open(logpath, "ab") as logfile:
             if remove:
                 proc = launch_disposable(plan, logfile, ephemeral=ephemeral)
@@ -350,16 +367,16 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
                 proc = subprocess.Popen(pi_command(PODMAN, container, argv),
                                         stdout=logfile, stderr=subprocess.STDOUT)
         event = logpath.with_suffix(".event")
-        event.write_text(f"{datetime.now(timezone.utc).isoformat()} started {stage.name}\n")
+        event.write_text(f"{started_at.isoformat()} started {stage.name}\n")
         context = (name, proj, c) if stage.name == "stage0.txt" else None
-        threading.Thread(target=record_completion, args=(proc, event, context), daemon=True).start()
-        _running[cand] = {"proc": proc, "started": datetime.now(timezone.utc),
+        threading.Thread(target=record_completion, args=(proc, event, context, started_at), daemon=True).start()
+        _running[cand] = {"proc": proc, "started": started_at,
                           "project": name, "stage": c.get("stage"),
                           "direct": direct,
-                          "settings": dict(launch_settings(name, c, stage.stem[5:]), can_cancel_direct=direct),
+                          "settings": dict(selected, can_cancel_direct=direct),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
+    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name, "started": started, "run_id": logpath.stem, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
 
 
 def publish(name: str, cand: str):

@@ -27,13 +27,13 @@ An authenticated POST to
 `/api/projects/<project>/candidates/<candidate>/run?dry_run=true`
 checks the stage and model before starting any work.
 
-Enable `litellm-free-benchmark-live.service` alongside the web service for
-live Pi tool activity. The observer follows the workspace session matching
-the candidate's start time and stage prompt. It keeps the latest twelve
-tool events in a replaceable snapshot under `/run/benchmark-live/`.
-The web process reads that snapshot and matches its loop and log IDs.
-Prompt text, reasoning, tool output, and arbitrary shell arguments stay out
-of the snapshot. The observer can start while a benchmark is running.
+Create the private audit directory before enabling the observer or updating its unit.
+
+```sh
+install -d -m 0700 /home/ubuntu/data/benchmark-audits
+```
+
+The runner, disposable job and `litellm-free-benchmark-live.service` append sanitized events to the same per-launch JSONL file. The observer publishes a recent window under `/run/benchmark-live/` for the dashboard. The web service has no filesystem access to the journals. It requests pages through the authenticated application's local broker. Restart the runner only at an idle boundary.
 
 For Citadel publication, merge the port 6019 route from the adjacent
 `CLOUDFLARE-API_discovery.json` into the host discovery file, replacing the

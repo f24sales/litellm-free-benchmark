@@ -12,6 +12,7 @@ UMask=0027
 Environment=PYTHONDONTWRITEBYTECODE=1
 ProtectSystem=strict
 ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/data/benchmark-audits
 NoNewPrivileges=yes
 PrivateTmp=yes
 Restart=on-failure

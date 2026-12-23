@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import APIKeyCookie, HTTPBearer
 from fastapi_offline import FastAPIOffline
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -137,9 +137,29 @@ def latest_log(lines: int = 100, history: bool = False):
     return result
 
 
+@api.get("/api/runs/{run_id}/audit", tags=["Monitoring"], response_model=api_docs.RunAudit)
+def run_audit(run_id: str, offset: int | None = Query(None, ge=0), limit: int = Query(100, ge=1, le=200)):
+    """Read the sanitized audit for a live or retained run. Find run_id in GET /api/logs?history=true.
+    Omit offset for the latest page. Start at offset=0 and follow next_offset for chronological export.
+    A partial audit does not contain every tool event. Timestamps are UTC.
+    """
+    return call("run_audit", run_id=run_id, offset=offset, limit=limit)
+
+
 @api.get("/api/logs/{cand}", tags=["Monitoring"], responses={200: {"model": api_docs.EventLog}})
 def run_log(cand: str, lines: int = 100):
     """Read up to 200 events by candidate name or the log filename returned by health."""
+    if cand.endswith((".log", ".event")):
+        try:
+            page = call("run_audit", run_id=Path(cand).stem if "/" not in cand else cand,
+                        limit=max(1, min(200, lines)))
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+        else:
+            from .audit import describe
+            return dict(candidate=page["run_id"].rsplit("-", 1)[0], log=cand,
+                        lines=[describe(e) for e in page["events"]], run_id=page["run_id"])
     return call("log", cand=cand, lines=lines)
 
 
@@ -272,6 +292,8 @@ def loop_status(map: bool = False):
         if url in snapshot.get("views", {}):
             job["render_view"] = snapshot["views"][url]
         job["live_events"] = snapshot.get("logs", {}).get(url, [])
+        job["run_id"] = Path(url).stem
+        job["audit_url"] = f"/api/runs/{job['run_id']}/audit"
     if not map:
         return dict(state, direct_runs=standalone)
     runs = [dict(job, status="running", direct=False) for job in active] + standalone

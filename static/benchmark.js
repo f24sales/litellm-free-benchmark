@@ -766,6 +766,73 @@ function monitor(loop) {
   return job.status === "running" ? {...loop, live_events:[], ...job} : {...job, archived:true};
 }
 
+let auditKey = "", auditOffset, auditPrev, auditNext, auditRequest = 0, auditDue = 0;
+async function loadAudit(offset) {
+  if (!auditKey) return;
+  const serial = ++auditRequest;
+  const query = offset == null ? "" : "&offset=" + offset;
+  auditDue = Date.now() + 4000;
+  try {
+    const page = await request("/api/runs/" + encodeURIComponent(auditKey) + "/audit?limit=50" + query);
+    if (serial !== auditRequest) return;
+    const info = page.summary;
+    const summary = [
+      info.partial && "Partial history", info.model, info.thinking, info.stage,
+      info.exit_code != null && "Exit " + info.exit_code,
+      info.duration_s != null && info.duration_s + " s",
+      info.tool_calls && info.tool_calls + " tool calls", info.failed_phase, info.last_error, info.last_http_code && "HTTP " + info.last_http_code,
+      info.commit && "Commit " + info.commit.slice(0,12),
+      info.prompt_sha256 && "Prompt " + info.prompt_sha256.slice(0,12)
+    ].filter(Boolean);
+    el("audit-meta").textContent = summary.join(" · ");
+    const rows = page.events.map(event => {
+      const row = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = event.at;
+      time.title = event.at;
+      time.textContent = new Date(event.at).toISOString().slice(11,19) + " UTC";
+      const text = document.createElement("span");
+      text.textContent = [event.action, event.status, event.tool, event.error_type,
+        event.duration_ms != null && event.duration_ms + " ms", event.code != null && "Exit " + event.code,
+        event.time_source === "exit" && "Exit timestamp"]
+        .filter(Boolean).join(" · ");
+      if (event.files) text.append(document.createElement("br"), event.files.join("\n"));
+      row.dataset.status = event.status;
+      row.append(time, text);
+      return row;
+    });
+    el("audit-events").replaceChildren(...rows.reverse());
+    auditPrev = page.previous_offset;
+    auditNext = page.next_offset;
+    el("audit-prev").disabled = auditPrev == null;
+    el("audit-next").disabled = auditNext == null && auditOffset == null;
+    el("audit-range").textContent = page.total ? (page.offset + 1) + "–" +
+      (page.offset + page.events.length) + " of " + page.total : "No events yet";
+  } catch (error) {
+    if (serial === auditRequest) el("audit-range").textContent = error.message;
+  }
+}
+function selectAudit(job) {
+  const id = job.run_id || (job.log_url || "").split("/").pop().replace(/\.log$/, "");
+  const section = el("audit");
+  section.hidden = !id || (job.archived && !job.audit_url);
+  if (auditKey !== id) {
+    auditRequest++;
+    auditKey = id;
+    auditOffset = undefined;
+    auditDue = 0;
+    el("audit-meta").textContent = "";
+    el("audit-events").replaceChildren();
+    el("audit-range").textContent = "Loading…";
+    el("audit-prev").disabled = el("audit-next").disabled = true;
+  }
+  if (section.open && !section.hidden && auditOffset == null && Date.now() >= auditDue) loadAudit();
+}
+el("audit").ontoggle = () => { if (el("audit").open) loadAudit(auditOffset); };
+el("audit-prev").onclick = () => loadAudit(auditOffset = auditPrev);
+el("audit-next").onclick = () => loadAudit(auditOffset = auditNext ?? undefined);
+el("audit-latest").onclick = () => loadAudit(auditOffset = undefined);
+
 function showPastRun(job) {
   const key = job.archived ? job.log_url + ":" + job.status : "";
   el("past-run").hidden = !key;
@@ -777,6 +844,11 @@ function showPastRun(job) {
   if (job.output) files.href = "https://github.com/f24sales/litellm-free-benchmark-private/tree/main/" +
     job.output.split("/").map(encodeURIComponent).join("/");
   const events = el("past-events");
+  if (job.audit_url) {
+    events.textContent = [job.exit_code != null && "Exit " + job.exit_code, job.partial && "Partial history",
+      job.commit && "Commit " + job.commit.slice(0,12)].filter(Boolean).join(" · ") || "See Run audit below.";
+    return;
+  }
   events.textContent = "Loading run events…";
   request(job.log_url).then(data => {
     if (key === pastKey) events.textContent = data.lines.join("\n") || "No events recorded.";
@@ -792,6 +864,7 @@ function render(loop) {
   monitoredEnd = s.archived ? Date.parse(s.finished) : null;
   monitoredDirect = !!s.direct && !s.archived;
   el("cancel-direct").hidden = !monitoredDirect || !s.can_cancel_direct;
+  selectAudit(s);
   showPastRun(s);
   markStageRuns(loop);
   el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";

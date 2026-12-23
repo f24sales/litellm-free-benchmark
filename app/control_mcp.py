@@ -20,6 +20,10 @@ def tool(name, description, properties, required):
 TEXT = {"type": "string"}
 TARGET = {"name": TEXT, "cand": TEXT}
 TOOLS = [
+    tool("run_history", "List retained runs with run IDs, outcomes and audit URLs.", {}, []),
+    tool("run_audit", "Read sanitized events for one run. Omit offset for the latest page or start at zero.",
+         {"run_id": TEXT, "offset": {"type":"integer","minimum":0},
+          "limit": {"type":"integer","minimum":1,"maximum":200}}, ["run_id"]),
     tool("render_status", "Check for a newer saved scene or ground plan or a running preview.", TARGET, ["name", "cand"]),
     tool("render_now", "Start a preview only for a newer saved scene or ground plan. Check render_status for completion.", TARGET, ["name", "cand"]),
     tool("list_renderings", "List latest complete galleries, with view IDs and revisions. Filter by project name or candidate.", TARGET, []),
@@ -65,9 +69,11 @@ def invoke(name, args):
                 raise ValueError("Invalid target")
         return handler(**target, body=model.model_validate(inputs))
     for key, value in args.items():
-        expected = {"stage": int, "dry_run": bool}.get(key, str)
+        expected = {"stage": int, "dry_run": bool, "offset": int, "limit": int}.get(key, str)
         if type(value) is not expected:
             raise ValueError("Invalid parameter type")
+    if name == "run_history":
+        return main.latest_log(lines=1, history=True)["runs"]
     if name in ("benchmark_map", "loop_status"):
         return main.loop_status(map=name == "benchmark_map")
     if name == "run_candidate":

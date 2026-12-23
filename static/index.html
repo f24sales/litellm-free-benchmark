@@ -30,6 +30,13 @@
 <button type="button" class="secondary" id="cancel-direct" hidden>Cancel this run</button>
 <section id="past-run" hidden><h3>Run events</h3><pre id="past-events"></pre><a id="past-files" hidden target="_blank" rel="noopener">View saved files ↗</a></section><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><details id="activity-history"><summary>Recent steps</summary><ol id="live-list"></ol></details></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
+<details id="audit" hidden><summary>Run audit</summary>
+<p id="audit-meta" class="muted"></p>
+<div class="audit-nav"><button type="button" class="secondary" id="audit-prev">Older</button>
+<span id="audit-range" role="status"></span>
+<button type="button" class="secondary" id="audit-next">Newer</button>
+<button type="button" id="audit-latest">Latest</button></div>
+<ol id="audit-events" aria-label="Run events, newest first" tabindex="0"></ol></details>
 <p id="detail" role="status"></p><p id="network" role="alert"></p><details id="current-run" hidden><summary id="current-run-title">Current run</summary>
 <details><summary>Prepare run · <span id="prepare-status"></span></summary><p id="prepare-detail"></p></details>
 <details id="pi-action"><summary><span id="agent-action-label">Run Pi</span> · <span id="pi-status"></span></summary><pre id="pi-events"></pre></details>

@@ -1,8 +1,10 @@
 """Read disposable journals inside the container and emit only tool event fields."""
+
 import json
 from pathlib import Path
+import re
+import select
 import sys
-import time
 
 
 def tool_events(record, vibe):
@@ -15,32 +17,64 @@ def tool_events(record, vibe):
             if detail.get("kind") != "tool":
                 continue
             state = entry.get("state") or {}
-            tool = {"kind": "tool", "toolName": detail.get("toolName"),
-                    "input": arguments(detail.get("input"))}
+            tool = {
+                "kind": "tool",
+                "toolName": detail.get("toolName"),
+                "input": arguments(detail.get("input")),
+            }
             output = {"type": (state.get("output") or {}).get("type")}
-            event = {"id": entry.get("id"), "updatedAt": entry.get("updatedAt"),
-                     "detail": tool, "state": {"status": state.get("status"), "output": output}}
+            event = {
+                "id": entry.get("id"),
+                "updatedAt": entry.get("updatedAt"),
+                "detail": tool,
+                "state": {"status": state.get("status"), "output": output},
+            }
             yield {"type": record["type"], "payload": {"delta": [{"entry": event}]}}
         return
     msg = record.get("message") or {}
+    if record.get("type") == "model_change":
+        yield dict(timestamp=record.get("timestamp"), type="model_change", modelId=record.get("modelId"))
     if msg.get("role") == "assistant":
-        calls = [dict(type="toolCall", id=c.get("id"), name=c.get("name"),
-                      arguments=arguments(c.get("arguments")))
-                 for c in msg.get("content", []) if isinstance(c, dict) and c.get("type") == "toolCall"]
+        if msg.get("stopReason") == "error":
+            code = re.search(
+                r"^(?:HTTP(?: error)?[ :]+)?([45][0-9]{2})(?![0-9])", str(msg.get("errorMessage", ""))[:60]
+            )
+            yield dict(
+                timestamp=record.get("timestamp"),
+                type="model_error",
+                http_code=int(code[1]) if code else None,
+            )
+        calls = [
+            dict(type="toolCall", id=c.get("id"), name=c.get("name"), arguments=arguments(c.get("arguments")))
+            for c in msg.get("content", [])
+            if isinstance(c, dict) and c.get("type") == "toolCall"
+        ]
         if calls:
             yield dict(timestamp=record["timestamp"], message=dict(role="assistant", content=calls))
     elif msg.get("role") == "toolResult":
-        yield dict(timestamp=record["timestamp"], message=dict(
-            role="toolResult", toolCallId=msg.get("toolCallId"), isError=bool(msg.get("isError"))))
+        yield dict(
+            timestamp=record["timestamp"],
+            message=dict(
+                role="toolResult", toolCallId=msg.get("toolCallId"), isError=bool(msg.get("isError"))
+            ),
+        )
 
 
 def arguments(value):
-    return {k: value[k][:512] for k in ("path", "command")
-            if isinstance(value, dict) and isinstance(value.get(k), str)}
+    if isinstance(value, dict) and "file_path" in value and "path" not in value:
+        value = dict(value, path=value["file_path"])
+    return {
+        k: value[k][:512]
+        for k in ("path", "command")
+        if isinstance(value, dict) and isinstance(value.get(k), str)
+    }
 
 
 def read_events(root, session, offsets):
     folder = root / "unified" / session / "journal" if session else root
+    if session and not folder.is_dir():
+        # Only the launched UUID is eligible, even if OAuth stores older journals.
+        folder = Path.home() / ".vibe/logs/session/unified" / session / "journal"
     for path in sorted(folder.glob("*.jsonl")):
         if (session and not path.stem.isdigit()) or not path.is_file() or path.is_symlink():
             continue
@@ -60,7 +94,10 @@ def read_events(root, session, offsets):
 
 if __name__ == "__main__":
     offsets = {}
+    final = False
     while True:
         for event in read_events(Path(sys.argv[1]), sys.argv[2], offsets):
             print(json.dumps(event))
-        time.sleep(1)
+        if final:
+            break
+        final = bool(select.select([sys.stdin], [], [], 0.5)[0])

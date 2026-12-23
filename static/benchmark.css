@@ -94,3 +94,12 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #monitor-select option { color:var(--ink); background:var(--base); }
 #past-files { color:var(--accent); }
 #past-events { white-space:pre-wrap; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+
+#audit { margin-block: 1rem; }
+#audit-meta { overflow-wrap: anywhere; }
+.audit-nav { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+#audit-events { list-style: none; padding: 0; max-height: 48dvh; overflow: auto; }
+#audit-events li { display: flex; flex-wrap: wrap; padding-block: .6rem; gap: .25rem .75rem; border-bottom: 1px solid var(--line); }
+#audit-events time { font-variant-numeric: tabular-nums; }
+#audit-events span { flex: 1 1 16rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+#audit-events [data-status="failed"] { font-weight: 700; }

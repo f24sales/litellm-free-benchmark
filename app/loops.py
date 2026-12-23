@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import runner, results
+from . import runner, results, audit
 
 _guard = threading.RLock()
 _changed = threading.Condition(_guard)
@@ -372,6 +372,7 @@ def _execute(state, candidates, position=0):
         nonlocal failure
         name, cand = job["project"], job["candidate"]
         reason = None
+        audit_id = None
         try:
             predecessor = _retiring
             if predecessor and job["slot"] == 1:
@@ -395,6 +396,8 @@ def _execute(state, candidates, position=0):
                 if _cancel_loop:
                     return
                 started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
+                audit_id = started.get("run_id")
+                audit.record(audit_id, "settings", "Loop assignment", "recorded", round=job["round"], loop_id=state["id"])
                 platform = started.get("platform", "pi")
                 job.update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
                            access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), "litellm_api"),
@@ -411,6 +414,7 @@ def _execute(state, candidates, position=0):
                 if code:
                     detail = runner.model_error(runner.DATA / "logs" / started["log"])
                     raise HTTPException(502, detail or f"Pi or container cleanup exited with code {code}.")
+                audit.record(audit_id, "phase", "Collecting output", "started")
                 job.update(phase="Collecting output", collection_progress="Waiting for access to the private repository.")
                 persist()
             run_id = f"{state['id']}-{job['round']:03d}"
@@ -440,7 +444,9 @@ def _execute(state, candidates, position=0):
                 with _changed:
                     job.update(phase="Publishing to GitHub", output=str(directory))
                     persist()
+                audit.record(audit_id, "phase", "Publishing to GitHub", "started", file_count=count)
                 sha = results.publish_snapshot(repo, directory)
+                audit.record(audit_id, "publication", "Private Git commit " + sha[:12], "published", commit=sha)
             with _changed:
                 entry = dict(candidate=cand, round=job["round"], files=count, commit=sha, path=str(directory))
                 state["completed"] += 1
@@ -456,6 +462,10 @@ def _execute(state, candidates, position=0):
                 if _retiring and job["slot"] == 1:
                     _retiring.done.set()
                 cancelled = job.get("log_url") in _cancelled_logs
+                if cancelled or _cancel_loop:
+                    audit.record(audit_id, "outcome", "Cancellation requested", "cancelled", cancelled=True)
+                elif reason:
+                    audit.record(audit_id, "outcome", job["phase"], "failed", failed_phase=job["phase"])
                 _cancelled_logs.discard(job.get("log_url"))
                 del active[job["slot"]]
                 infinite = (reason is not None or cancelled) and _read().get("mode") == "infinite"

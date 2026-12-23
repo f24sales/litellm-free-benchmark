@@ -86,3 +86,15 @@ To cancel a standalone job with `can_cancel_direct: true`, pass `scope` and
 `loop_id` both set to `direct` plus the current `log_url` to `cancel` or
 `POST /api/loop/cancel`. Previous runner versions support observation only
 for already launched standalone jobs.
+
+### Run audits
+
+Use **Monitor run → Run audit** for the selected launch. The live feed and the historical view use the same timeline as the HTTP API and MCP. A candidate can have many launches. Use the complete run ID, including its UTC timestamp.
+
+1. Fetch `GET /api/logs?history=true` or MCP `run_history`.
+2. Read `GET /api/runs/{run_id}/audit` or MCP `run_audit` with that ID. The default returns the latest 100 events. For chronological export, start at `offset=0&limit=100` and follow `next_offset` until null. The maximum page size is 200.
+3. Check `summary.exit_code` and `summary.failed_phase` separately. A successful process can still fail during collection or publication. A missing exit record is not a successful completion.
+
+The Oracle host keeps private files under `~/data/benchmark-audits/<candidate>/<UTC timestamp>.jsonl`. Closed audits expire after 30 days. The observer reconciles existing launch markers, safe diagnostics and manifests after restarts. Imported history has `partial=true`. Event times marked `time_source=exit` use the recorded end time because the original line had no timestamp. A missing tool journal is marked incomplete.
+
+Prompt and stage revisions are SHA-256 fingerprints. Tool records use safe command labels, correlated call IDs and status changes. Arbitrary arguments, raw logs, secrets, prompts, reasoning and tool outputs are excluded. HTTP failures, retries and model selections are limited to what the agent reports. The audit cannot reconstruct internal gateway attempts or deleted sessions. The files are operational logs, not tamper-proof records.

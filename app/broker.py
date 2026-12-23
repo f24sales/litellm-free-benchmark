@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import loops, runner, plot_setup, project_prompt, gallery, gallery_job
+from . import audit, loops, runner, plot_setup, project_prompt, gallery, gallery_job
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -111,7 +111,17 @@ def project_prompt_settings(name, text=None, expected=None, variables=None):
                 "env_revision": project_prompt.revision(project_prompt.env_text(values))}
 
 
+def run_audit(run_id, offset=None, limit=100):
+    try:
+        return audit.page(run_id, offset, limit)
+    except FileNotFoundError:
+        raise HTTPException(404, "Run audit not found or expired") from None
+    except ValueError:
+        raise HTTPException(400, "Invalid run ID or audit page") from None
+
+
 ACTIONS = {
+    "run_audit": run_audit,
     "render_now": gallery_job.render_now, "render_status": gallery_job.status,
     "list_renderings": gallery.list_renderings, "get_rendering": gallery.get_rendering,
     "projectPrompt": project_prompt_settings,

@@ -71,6 +71,11 @@
         },
         {
           "method": "GET",
+          "path": "/api/runs/{run_id}/audit",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
           "path": "/api/logs/{cand}",
           "requires_auth": true
         },

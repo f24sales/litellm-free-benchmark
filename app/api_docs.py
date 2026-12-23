@@ -28,6 +28,9 @@ class Health(Message):
 
 
 class RunRecord(Message):
+    run_id: str | None = None
+    audit_url: str | None = None
+    partial: bool | None = None
     candidate: str
     started: datetime
     stage: str
@@ -106,3 +109,20 @@ class PreviewStatus(Message):
     revision: str | None = None
     error: str | None = None
     message: str | None = None
+
+
+class AuditEvent(Message):
+    at: datetime
+    kind: str
+    action: str
+    status: str
+
+
+class RunAudit(Message):
+    run_id: str
+    summary: dict
+    events: list[AuditEvent]
+    total: int
+    offset: int
+    next_offset: int | None
+    previous_offset: int | None
