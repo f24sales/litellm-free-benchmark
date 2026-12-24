@@ -117,3 +117,23 @@ def test_missing_unit_is_a_failure_not_a_retry(job, monkeypatch):
     assert handle.poll() == 1
     assert "without a completion record" in handle.state["detail"]
     assert not handle.path.with_suffix(".plan").exists()
+
+
+def test_incomplete_delivery_stops_before_collection(job, monkeypatch):
+    launch, _, _ = job
+    handle = launch()
+    message = "Missing delivery. Export skipped."
+    monkeypatch.setattr(oneshot.results, "private_repo", lambda project: runner.DATA / "repo")
+    monkeypatch.setattr(oneshot.candidate_job, "execute",
+                        Mock(side_effect=oneshot.candidate_job.DeliveryError(message)))
+    snapshot, push = Mock(), Mock()
+    monkeypatch.setattr(oneshot.results, "snapshot", snapshot)
+    monkeypatch.setattr(oneshot.results, "publish_snapshot", push)
+    assert oneshot.run(handle.path) == 1
+    oneshot.finalize(handle.path)
+    assert handle.poll() == 1
+    assert handle.state["phase"] == "Check delivery"
+    assert handle.state["detail"] == message
+    assert handle.state["exit_code"] == 1
+    snapshot.assert_not_called()
+    push.assert_not_called()

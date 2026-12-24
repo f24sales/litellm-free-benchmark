@@ -207,6 +207,9 @@ def run(path):
             update(entry=dict(candidate=item["name"], round=number, files=count, commit=sha, path=str(directory)),
                    result_code=0)
         return 0
+    except candidate_job.DeliveryError as exc:
+        update(phase="Check delivery", detail=str(exc), result_code=1)
+        return 1
     except Exception as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else f"{row['phase']} failed ({type(exc).__name__})."
         update(detail=detail, result_code=1)

@@ -10,6 +10,10 @@ from .gallery_publish import publish_pass
 from .candidate_runner import safe_id
 
 
+class DeliveryError(RuntimeError):
+    """Safe to expose to operators. Never include untrusted file content or names."""
+
+
 def snapshots(folder):
     files = {}
     for path in folder.glob("*.blend"):
@@ -84,6 +88,12 @@ def read_tasks(project, stage):
     for section, key in (("before_agent", "render_previous"), ("after_agent", "render_export")):
         if type(tasks.get(section, {}).get(key)) is not bool:
             raise ValueError(f"Expected a boolean for {section}.{key}")
+    scene = tasks["before_agent"].get("base_scene")
+    if scene is not None and (not isinstance(scene, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]blend", scene)):
+        raise ValueError("Invalid base scene filename")
+    delivery = tasks["after_agent"].get("require_delivery", False)
+    if type(delivery) is not bool or (delivery and not tasks["after_agent"]["render_export"]):
+        raise ValueError("Delivery checks require a render export")
     agent = tasks.get("agent", {})
     if not isinstance(agent, dict) or not isinstance(agent.get("attach_images", []), list):
         raise ValueError("Invalid agent task settings")
@@ -135,6 +145,8 @@ class RenderPass:
     model: str | None
     review: Path | None = None
     previous: tuple | None = None
+    require_delivery: bool = False
+    existing: frozenset = frozenset()
 
     def prepare_review(self, args, runtime, project, candidate, relative):
         source = previous_build(project, candidate, relative, self.before)
@@ -177,14 +189,46 @@ class RenderPass:
         print(f"{len(self.views)} review images ready for {self.plot}", flush=True)
         return 0
 
-    def run(self, podman, container):
+    def check_delivery(self):
         if self.host_export.resolve() != self.host_export:
             raise ValueError("The export directory changed during the build")
         current = snapshots(self.host_export)
         changed = [name for name, stamp in current.items() if stamp != self.before.get(name)]
-        if not changed:
-            raise RuntimeError("The build produced no new or changed Blender snapshot.")
-        name = max(changed, key=lambda n: (current[n], n))
+        if not self.require_delivery:
+            if not changed:
+                raise DeliveryError("No new or changed Blender snapshot. Export skipped.")
+            return max(changed, key=lambda n: (current[n], n))
+
+        prefix = f"stage{int(self.stage[5:-4]):02d}_"
+        pattern = re.escape(prefix) + r"\d{4}\.(?:0[1-9]|1[0-2])\.\d+_[a-z0-9_-]+\.blend"
+        fresh = [n for n in changed if n not in self.existing and re.fullmatch(pattern, n)]
+        if not fresh:
+            raise DeliveryError(f"Missing delivery. Expected a new {prefix}*.blend, _build.py and _audit.json. Export skipped.")
+        name = max(fresh, key=lambda n: (current[n], n))
+        scene = self.host_export / name
+        script = scene.with_name(scene.stem + "_build.py")
+        audit = scene.with_name(scene.stem + "_audit.json")
+        for path, label in ((scene, ".blend"), (script, "_build.py"), (audit, "_audit.json")):
+            if (path.name in self.existing or path.is_symlink() or not path.is_file()
+                    or not path.stat().st_size):
+                raise DeliveryError(f"Incomplete delivery. Expected a new, nonempty {label} for the same build. Export skipped.")
+        with scene.open("rb") as stream:
+            # Blender saves may be uncompressed, gzip or Zstandard.
+            if not stream.read(8).startswith((b"BLENDER", b"\x1f\x8b", b"\x28\xb5\x2f\xfd")):
+                raise DeliveryError("Invalid Blender snapshot header. Export skipped.")
+        try:
+            if audit.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError
+            record = json.loads(audit.read_bytes())
+            if not isinstance(record, dict) or not record:
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise DeliveryError("Invalid delivery audit. Expected a nonempty JSON object. Export skipped.") from None
+        return name
+
+    def run(self, podman, container, name=None):
+        if name is None:
+            name = self.check_delivery()
         print(f"Rendering {self.plot} from {name}", flush=True)
         code = self.blender(podman, container, str(self.export / name))
         if code == 0:
@@ -239,11 +283,22 @@ def prepare_render(args, runtime, owner, argv=None):
         model = argv[argv.index("--model") + 1]
     job = RenderPass(safe_id(mounts["/data"].name), export, host_export, snapshots(host_export),
                      views, tasks["after_agent"]["render_export"], owner, stage, model)
+    job.require_delivery = tasks["after_agent"].get("require_delivery", False)
+    if job.require_delivery and host_export.exists():
+        job.existing = frozenset(path.name for path in host_export.iterdir())
     if tasks["before_agent"]["render_previous"]:
         project, _, candidate = owner.partition("/")
         if project != guide.parent.name:
             raise ValueError("Candidate and instruction projects differ")
         job.prepare_review(args, runtime, guide.parent, safe_id(candidate), relative)
+    base = tasks["before_agent"].get("base_scene")
+    if base and not job.previous:
+        # Project inputs are siblings of the isolated plot folders, outside /workspace.
+        scene = mounts["/data"].parent / base
+        if (scene.parent.name != guide.parent.name or scene.resolve() != scene
+                or not scene.is_file() or not scene.stat().st_size):
+            raise ValueError("Missing or invalid project base scene")
+        args[-1:-1] = ["-v", f"{scene}:/instructions/base.blend:ro"]
     if job.review and argv:
         configure_review(guide.parent, args, argv, runtime, tasks.get("agent", {}), views, stage)
     return job

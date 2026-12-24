@@ -11,7 +11,7 @@ from threading import Event, Thread
 
 from . import audit
 
-from .candidate_render import prepare_render
+from .candidate_render import DeliveryError, prepare_render
 from .candidate_runner import RUN_SESSION, ensure_runner
 from .live_activity import Activity, VibeActivity
 
@@ -155,10 +155,19 @@ def execute(podman, plan, ephemeral, run_id):
                     )
             audit.record(run_id, "phase", phase, "failed" if code else "completed", code=code)
         if code == 0 and render and render.render_export:
+            phase = "Check delivery"
+            audit.record(run_id, "phase", phase, "started")
+            scene = render.check_delivery()
+            audit.record(run_id, "phase", phase, "completed")
             phase = "Render export"
             audit.record(run_id, "phase", phase, "started")
-            code = render.run(podman, container)
+            code = render.run(podman, container, scene)
             audit.record(run_id, "phase", phase, "failed" if code else "completed", code=code)
+    except DeliveryError as error:
+        audit.record(run_id, "phase", phase, "failed", error_type="DeliveryError")
+        audit.record(run_id, "error", str(error), "failed")
+        print(str(error), flush=True)
+        raise
     except Exception as error:
         audit.record(run_id, "phase", phase, "failed", error_type=type(error).__name__)
         raise

@@ -184,3 +184,74 @@ class CandidateRenderTest(unittest.TestCase):
             settings["before_agent"]["render_previous"] = True
             (project / "tasks.json").write_text(json.dumps(settings))
             self.assertFalse(prepare_render(args, root, "custom_project/c1").render_export)
+
+
+def test_first_build_input_and_delivery(tmp_path):
+    import pytest
+    from app.candidate_render import DeliveryError
+
+    project = tmp_path / "project"
+    (project / "render").mkdir(parents=True)
+    (project / "render/render.py").touch()
+    install_tasks(project)
+    tasks = json.loads((project / "tasks.json").read_text())
+    tasks["before_agent"]["base_scene"] = "terrain.blend"
+    tasks["after_agent"]["require_delivery"] = True
+    (project / "tasks.json").write_text(json.dumps(tasks))
+    area = tmp_path / "areas/project/plot_09"
+    area.mkdir(parents=True)
+    args = ["-v", f"{tmp_path}:/workspace:rw", "-v", f"{area}:/data:ro",
+            "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
+            "-v", f"{project}/stage1.txt:/instructions/stage1.txt:ro", "image"]
+    assert prepare_render([v.replace("stage1", "stage0") for v in args], tmp_path, "project/plot_09") is None
+    with pytest.raises(ValueError, match="base scene"):
+        prepare_render(args.copy(), tmp_path, "project/plot_09")
+    base = area.parent / "terrain.blend"
+    base.write_bytes(b"BLENDER")
+    export = tmp_path / "exports"
+    export.mkdir()
+    stale = export / "stage01_2026.12.1_old.blend"
+    stale.write_bytes(b"BLENDER")
+    job = prepare_render(args, tmp_path, "project/plot_09")
+    assert f"{base}:/instructions/base.blend:ro" in args
+    stale.touch()
+    (export / "stage02_2026.12.2_wrong.blend").write_bytes(b"BLENDER")
+    with pytest.raises(DeliveryError, match="Missing delivery"):
+        job.check_delivery()
+    stem = "stage01_2026.12.2_house"
+    scene = export / (stem + ".blend")
+    scene.write_bytes(b"BLENDER")
+    script = export / (stem + "_build.py")
+    script.symlink_to(base)
+    with pytest.raises(DeliveryError, match="_build.py"):
+        job.check_delivery()
+    script.unlink()
+    script.write_text("import bpy")
+    report = export / (stem + "_audit.json")
+    report.write_text("invalid")
+    with pytest.raises(DeliveryError, match="audit"):
+        job.check_delivery()
+    report.write_text('{"instances": 10}')
+    assert job.check_delivery() == scene.name
+
+
+def test_progress_only_skips_render_and_cleans_up(tmp_path, monkeypatch):
+    from app import candidate_job
+    from app.candidate_render import DeliveryError, RenderPass
+    from unittest.mock import Mock
+    import pytest
+
+    monkeypatch.setenv("RUNTIME_DIRECTORY", str(tmp_path))
+    (tmp_path / "container.id").write_text("candidate")
+    (tmp_path / "PROGRESS.md").write_text("No geometry")
+    render = RenderPass("plot_05", Path("/workspace/exports"), tmp_path, {}, VIEWS, True,
+                        "project/plot_05", "stage1.txt", "model", require_delivery=True)
+    monkeypatch.setattr(candidate_job, "prepare_render", lambda *args: render)
+    monkeypatch.setattr(candidate_job, "ensure_runner", Mock())
+    process = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(candidate_job.subprocess, "run", process)
+    for agent in ("pi", "vibe"):
+        process.reset_mock()
+        with pytest.raises(DeliveryError, match="Missing delivery"):
+            candidate_job.execute("podman", ["test", "owner", "digest", [], [agent, "prompt"]], False, None)
+        assert [call.args[0][1] for call in process.call_args_list] == ["exec", "rm"]
