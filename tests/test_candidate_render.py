@@ -255,3 +255,49 @@ def test_progress_only_skips_render_and_cleans_up(tmp_path, monkeypatch):
         with pytest.raises(DeliveryError, match="Missing delivery"):
             candidate_job.execute("podman", ["test", "owner", "digest", [], [agent, "prompt"]], False, None)
         assert [call.args[0][1] for call in process.call_args_list] == ["exec", "rm"]
+
+
+def test_stage_isolation_uses_the_mounted_stage_without_changing_shared_files(tmp_path):
+    project = tmp_path / "private"
+    (project / "render").mkdir(parents=True)
+    (project / "render/render.py").touch()
+    install_tasks(project)
+    tasks = json.loads((project / "tasks.json").read_text())
+    tasks["before_agent"]["isolate_stage"] = True
+    (project / "tasks.json").write_text(json.dumps(tasks))
+    area = tmp_path / "areas/private/plot_06"
+    work = tmp_path / "workspace"
+    older = work / "area/plot_06"
+    original = '{"next_open_level":0,"levels":[{"level":0,"status":"open"}]}'
+    for folder in (area, work, older):
+        folder.mkdir(parents=True)
+        (folder / "passfile.json").write_text(original)
+        (folder / "init.txt").write_text("Old instructions")
+    (area / "prompt.txt").write_text("Plan only")
+    (area / "INFRAPROMPT.txt").write_text("Old infrastructure")
+    (area / "spec.json").write_text("{}")
+    views = []
+    for level in (0, 1, 4):
+        runtime = tmp_path / str(level)
+        runtime.mkdir()
+        args = ["-v", f"{work}:/workspace:rw", "-v", f"{area}:/data:ro",
+                "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
+                "-v", f"{project}/stage{level}.txt:/instructions/stage{level}.txt:ro", "image"]
+        job = prepare_render(args, runtime, "private/plot_06")
+        if level == 0:
+            assert job is None and not (runtime / "passfile.json").exists()
+            assert not any("passfile.json:" in a for a in args)
+            continue
+        view = runtime / "passfile.json"
+        views.append(view)
+        assert args[-1] == "image" and f"BENCHMARK_STAGE={level}" in args
+        for dest in ("/data", "/workspace", "/workspace/area/plot_06"):
+            assert f"{view}:{dest}/passfile.json:ro" in args
+            assert f"/dev/null:{dest}/init.txt:ro" in args
+        assert "/dev/null:/data/prompt.txt:ro" in args
+        assert "/dev/null:/data/INFRAPROMPT.txt:ro" in args
+        assert not any("spec.json:" in a for a in args)
+        assert json.loads(view.read_text())["instructions"] == f"/instructions/stage{level}.txt"
+    assert [json.loads(v.read_text())["next_open_level"] for v in views] == [1, 4]
+    for folder in (area, work, older):
+        assert (folder / "passfile.json").read_text() == original

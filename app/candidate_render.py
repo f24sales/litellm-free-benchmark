@@ -88,6 +88,8 @@ def read_tasks(project, stage):
     for section, key in (("before_agent", "render_previous"), ("after_agent", "render_export")):
         if type(tasks.get(section, {}).get(key)) is not bool:
             raise ValueError(f"Expected a boolean for {section}.{key}")
+    if type(tasks["before_agent"].get("isolate_stage", False)) is not bool:
+        raise ValueError("Expected a boolean for before_agent.isolate_stage")
     scene = tasks["before_agent"].get("base_scene")
     if scene is not None and (not isinstance(scene, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]blend", scene)):
         raise ValueError("Invalid base scene filename")
@@ -246,6 +248,32 @@ class RenderPass:
         ]).returncode
 
 
+def isolate_stage(args, runtime, mounts, stage):
+    """Shadow stale selectors for this job only. Never edit shared or archived files."""
+    level = int(stage[5:-4])
+    area = mounts["/data"]
+    workspace = mounts["/workspace"]
+    plot = safe_id(area.name)
+    view = runtime / "passfile.json"
+    view.write_text(json.dumps({
+        "area": plot, "spec": "spec.json", "selected_stage": level,
+        "next_open_level": level, "instructions": f"/instructions/{stage}",
+    }) + "\n")
+    view.chmod(0o444)
+    # Older candidates keep their working plan in area/<plot>. A single-file
+    # overlay leaves the rest of the Nextcloud workspace writable.
+    for folder, target in ((area, "/data"), (workspace, "/workspace"),
+                           (workspace / "area" / plot, f"/workspace/area/{plot}")):
+        if not folder.is_dir() or folder.resolve() != folder:
+            continue
+        for name in ("passfile.json", "prompt.txt", "init.txt", "INFRAPROMPT.txt"):
+            path = folder / name
+            if path.is_file() and not path.is_symlink():
+                source = view if name == "passfile.json" else "/dev/null"
+                args[-1:-1] = ["-v", f"{source}:{target}/{name}:ro"]
+    args[-1:-1] = ["-e", f"BENCHMARK_STAGE={level}"]
+
+
 def prepare_render(args, runtime, owner, argv=None):
     # Use the exact stage and candidate mounts frozen for this job, even if the UI
     # changes the project while other candidates are running.
@@ -299,6 +327,8 @@ def prepare_render(args, runtime, owner, argv=None):
                 or not scene.is_file() or not scene.stat().st_size):
             raise ValueError("Missing or invalid project base scene")
         args[-1:-1] = ["-v", f"{scene}:/instructions/base.blend:ro"]
+    if tasks["before_agent"].get("isolate_stage"):
+        isolate_stage(args, runtime, mounts, stage)
     if job.review and argv:
         configure_review(guide.parent, args, argv, runtime, tasks.get("agent", {}), views, stage)
     return job
