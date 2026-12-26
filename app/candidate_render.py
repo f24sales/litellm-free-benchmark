@@ -1,5 +1,6 @@
 """Optional per-pass renderer supplied by the private project, never by the workspace."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,15 @@ from .candidate_runner import safe_id
 
 class DeliveryError(RuntimeError):
     """Safe to expose to operators. Never include untrusted file content or names."""
+
+
+def next_delivery_stem(stage, month, names):
+    prefix = f"stage{int(stage[5:-4]):02d}_{month}"
+    # Reserve even incomplete and legacy (YYYY.MM_N) passes. Never echo names
+    # from the writable workspace into the agent prompt or the operator log.
+    pattern = re.compile(re.escape(prefix) + r"[._]([0-9]+)_")
+    used = (int(m[1]) for name in names if (m := pattern.match(name)))
+    return f"{prefix}.{max(used, default=0) + 1}_build"
 
 
 def snapshots(folder):
@@ -205,6 +215,8 @@ class RenderPass:
         pattern = re.escape(prefix) + r"\d{4}\.(?:0[1-9]|1[0-2])\.\d+_[a-z0-9_-]+\.blend"
         fresh = [n for n in changed if n not in self.existing and re.fullmatch(pattern, n)]
         if not fresh:
+            if any(n not in self.existing for n in changed):
+                raise DeliveryError(f"Invalid delivery filename. A new Blender snapshot exists; expected {prefix}YYYY.MM.N_subject.blend (dot before pass number). Export skipped.")
             raise DeliveryError(f"Missing delivery. Expected a new {prefix}*.blend, _build.py and _audit.json. Export skipped.")
         name = max(fresh, key=lambda n: (current[n], n))
         scene = self.host_export / name
@@ -314,6 +326,12 @@ def prepare_render(args, runtime, owner, argv=None):
     job.require_delivery = tasks["after_agent"].get("require_delivery", False)
     if job.require_delivery and host_export.exists():
         job.existing = frozenset(path.name for path in host_export.iterdir())
+    if job.require_delivery and argv:
+        month = datetime.now(timezone.utc).strftime("%Y.%m")
+        stem = next_delivery_stem(stage, month, job.existing)
+        argv[-1] += (f"\n\nUse this exact delivery stem: {stem}. Write {stem}.blend, "
+                     f"{stem}_build.py and {stem}_audit.json in {export}. "
+                     "Use those same paths inside your script and audit, and verify all three files before exiting.")
     if tasks["before_agent"]["render_previous"]:
         project, _, candidate = owner.partition("/")
         if project != guide.parent.name:

@@ -215,8 +215,10 @@ def test_first_build_input_and_delivery(tmp_path):
     job = prepare_render(args, tmp_path, "project/plot_09")
     assert f"{base}:/instructions/base.blend:ro" in args
     stale.touch()
-    (export / "stage02_2026.12.2_wrong.blend").write_bytes(b"BLENDER")
     with pytest.raises(DeliveryError, match="Missing delivery"):
+        job.check_delivery()
+    (export / "stage01_2026.12_3_house.blend").write_bytes(b"BLENDER")
+    with pytest.raises(DeliveryError, match="Invalid delivery filename"):
         job.check_delivery()
     stem = "stage01_2026.12.2_house"
     scene = export / (stem + ".blend")
@@ -233,6 +235,14 @@ def test_first_build_input_and_delivery(tmp_path):
         job.check_delivery()
     report.write_text('{"instances": 10}')
     assert job.check_delivery() == scene.name
+
+
+def test_delivery_stem_reserves_legacy_and_partial_passes():
+    from app.candidate_render import next_delivery_stem
+    assert next_delivery_stem('stage1.txt', '2026.12', [
+        'stage01_2026.12.1_old.blend', 'stage01_2026.12_3_house_build.py',
+        'stage02_2026.12.9_other.blend', 'stage01_2026.11.8_other.blend',
+    ]) == 'stage01_2026.12.4_build'
 
 
 def test_progress_only_skips_render_and_cleans_up(tmp_path, monkeypatch):
