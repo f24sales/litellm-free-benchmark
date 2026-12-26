@@ -38,6 +38,11 @@ class CandidateSessionTests(unittest.TestCase):
             area = root / "data/areas/demo/plot"
             area.mkdir(parents=True)
             _, _, _, args, argv, _ = runner.prepare(root, project, c)
+            self.assertNotIn("--extension", argv)
+            project["image_preprocessing"] = {"min_pixels": 512, "resampling": "nearest"}
+            enabled = runner.prepare(root, project, c)
+            self.assertIn("BENCHMARK_MIN_IMAGE_PIXELS=512", enabled[3])
+            self.assertIn("/usr/local/lib/benchmark-images/images.mjs", enabled[4])
             self.assertIn("/instructions/stage1.txt", argv[-1])
             self.assertNotIn("current task", argv[-1])
             self.assertIn(f"{workspace}/stage1.txt:/instructions/stage1.txt:ro", args)

@@ -347,6 +347,17 @@ def prepare(root, project, candidate, *, scheme=False):
                      "-v", f"{root}/app/vibe_stage.py:/usr/local/lib/benchmark-vibe-stage.py:ro"])
         # Podman creates a fresh named volume owned by root. The provisioned
         # Vibe home must be writable by the builder account.
+    preprocessing = project.get("image_preprocessing")
+    adapter = "/usr/local/lib/benchmark-images"
+    if preprocessing is not None:
+        if (not isinstance(preprocessing, dict) or type(preprocessing.get("min_pixels")) is not int
+                or not 1 <= preprocessing["min_pixels"] <= 65536
+                or preprocessing.get("resampling") != "nearest"):
+            raise HTTPException(409, "Invalid project image preprocessing policy")
+        args.extend(["-v", f"{Path(__file__).resolve().parent}/image_preprocessing:{adapter}:ro",
+                     "-e", f"BENCHMARK_MIN_IMAGE_PIXELS={preprocessing['min_pixels']}"])
+        if platform == "vibe":
+            args.extend(["-e", f"PYTHONPATH={adapter}"])
     args.append(image)
     owner = project["name"] + "/" + name
     # Podman captures the inode of a single-file bind when creating the container.
@@ -365,6 +376,8 @@ def prepare(root, project, candidate, *, scheme=False):
         argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", session, provider, effort or "", prompt]
     elif argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model]
+        if preprocessing is not None:
+            argv.extend(["--extension", f"{adapter}/images.mjs"])
         overrides = candidate.get("stage_thinking", {})
         if not isinstance(overrides, dict):
             raise HTTPException(409, "Expected thinking levels keyed by stage")

@@ -70,7 +70,7 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
-                    if k in ("remove_container_after_run", "session_mode", "execution"):
+                    if k in ("remove_container_after_run", "session_mode", "execution", "image_preprocessing"):
                         continue  # The private project owns its lifecycle policy.
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
