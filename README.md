@@ -117,3 +117,34 @@ one parallel slot. This starts the same container plan through a transient
 user Quadlet instead of the normal Podman launch. MCP listens on container
 loopback port 8000. The API, agent and previews share one Blender process.
 The unit is removed after the job. No token or prompt is stored in the unit.
+
+### Blender MCP clients
+
+Use **Stage settings → Agent / connection**. Direct Pi and Vibe keep their
+existing launch commands. A private project can enable clients on disposable,
+ephemeral build stages in `tasks.json` with `agent.blender_mcp_clients` set to
+`["pi", "hermes"]`. Enable `before_agent.load_scene` and
+`before_agent.render_previous` and set `from_stage` to the first scene stage.
+The optional Quadlet launch setting is independent of the client selection.
+
+1. Read `GET /api/projects/{name}/plot-options` or MCP `plot_options`.
+   Use the candidate's `blender_mcp` map for eligible clients and first stage.
+   Pick an access ID, model and thinking level from `access[platform]`.
+2. Send complete rows to `PUT /api/projects/{name}/candidates/{cand}/stage-plan`
+   or MCP `set_stage_plan`. For example, with an installed LiteLLM profile:
+
+   ```json
+   {"stages":{"1":{"platform":"pi","blender_mcp":true,"access":"litellm_api","model":"fast","thinking":"low"}}}
+   ```
+
+3. Read back `stage_platform` and `stage_blender_mcp` via `GET /api/projects`.
+   Changes take effect at the next launch. Omitted stages are preserved.
+   An omitted or false `blender_mcp` selects direct execution on a submitted
+   Pi or Vibe row. Hermes requires true and an API-backed profile.
+
+The runner checks the scene through the local MCP endpoint before invoking
+the model. Pi uses a read-only extension in the Blender container. Hermes
+uses the installed `docker.io/nousresearch/hermes-agent:latest` image with
+`--pull=never`, a temporary home, the same network namespace and the selected
+workspace and read-only inputs. It does not attach to an existing Hermes
+gateway. The client exits before export. Neither mode publishes an MCP port.

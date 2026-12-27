@@ -78,6 +78,8 @@ def settings(row):
         value = row.get(key)
         if isinstance(value, str) and SAFE_ID.fullmatch(value):
             values[key] = value
+    if row.get("blender_mcp"):
+        values["blender_mcp"] = True
     if isinstance(row.get("round"), int):
         values["round"] = row["round"]
     return values
@@ -232,6 +234,7 @@ class AuditIndex:
             "stage",
             "model",
             "platform",
+            "blender_mcp",
             "access",
             "thinking",
             "round",

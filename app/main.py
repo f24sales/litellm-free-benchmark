@@ -170,7 +170,12 @@ def projects():
 
 @api.put("/api/projects/{name}/candidates/{cand}/stage-plan", tags=["Projects"])
 def set_stage_plan(name: str, cand: str, body: StagePlan):
-    """Replace submitted stage rows only. Use removed_stages for explicit deletions."""
+    """Replace submitted stage rows only. Use removed_stages for explicit deletions.
+
+    Set blender_mcp=true with platform pi or hermes to use the scene in the
+    candidate container. Choose a compatible access and model from plot-options.
+    Omitted blender_mcp on a submitted row selects direct execution.
+    """
     return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
 
 
@@ -202,8 +207,9 @@ def edit_project_variables(name: str, body: ProjectVariables):
     return call("projectPrompt", name=name, **body.model_dump())
 
 
-@api.get("/api/projects/{name}/plot-options", tags=["Projects"])
+@api.get("/api/projects/{name}/plot-options", tags=["Projects"], responses={200: {"model": api_docs.PlotOptions}})
 def plot_options(name: str):
+    """List installed profiles. profiles[].blender_mcp maps client names to from_stage and required."""
     return call("plotOptions", name=name)
 
 

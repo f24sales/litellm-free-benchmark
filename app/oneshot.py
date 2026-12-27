@@ -175,7 +175,7 @@ def run(path):
         with git_lock():
             repo = results.private_repo(project)
         before = results.inventory(workspace)
-        update(phase="Running Vibe" if settings["platform"] == "vibe" else "Running Pi")
+        update(phase={"hermes": "Running Hermes", "vibe": "Running Vibe"}.get(settings["platform"], "Running Pi"))
         code = candidate_job.execute(spec["podman"], spec["plan"], spec["ephemeral"], run_id)
         if code:
             reason = runner.model_error(runner.DATA / "logs" / (run_id + ".log"))
@@ -243,6 +243,7 @@ if __name__ == "__main__":
         sys.exit(run(record))
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     try:
+        candidate_job.blender_clients.stop_hermes(runner.PODMAN, cidfile.parent)
         candidate_job.blender_quadlet.stop(cidfile.parent)
         if cidfile.is_file():
             subprocess.run([runner.PODMAN, "rm", "--ignore", "--force", "--cidfile", str(cidfile)],

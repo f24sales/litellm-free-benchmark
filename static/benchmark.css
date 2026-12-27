@@ -103,3 +103,6 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #audit-events time { font-variant-numeric: tabular-nums; }
 #audit-events span { flex: 1 1 16rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 #audit-events [data-status="failed"] { font-weight: 700; }
+#stage-plan-rows .stage-client{grid-column:1/-1;font-size:.81rem;overflow-wrap:anywhere;line-height:1.4}
+#stage-plan-rows .using-mcp{font-weight:600;color:var(--accent)}
+@media(min-width:601px){#stage-plan-rows fieldset.multiple-access{grid-template-columns:1.25fr .85fr 1.1fr .75fr}#stage-plan-rows label{min-width:0}}

@@ -85,14 +85,14 @@ def cancel(loop_id, scope, log_url=None):
             raise HTTPException(400, "Invalid cancellation scope")
         if scope == "candidate":
             jobs = [job for job in jobs if job.get("log_url") == log_url and log_url
-                    and job["phase"] in ("Running Pi", "Running Vibe")]
+                    and job["phase"] in ("Running Pi", "Running Vibe", "Running Hermes")]
             if len(jobs) != 1:
                 raise HTTPException(409, "Candidate run has changed")
         if scope == "loop":
             _cancel_loop = True
             state["cancelling"] = "loop"
         for job in jobs:
-            if job["phase"] in ("Running Pi", "Running Vibe"):
+            if job["phase"] in ("Running Pi", "Running Vibe", "Running Hermes"):
                 if _retiring and job["log_url"] == _retiring.log:
                     _retiring.cancel()
                 else:
@@ -424,6 +424,7 @@ def _execute(state, candidates, position=0, recovered=None):
         row = handle.state
         with _changed:
             job.update({k: row["settings"][k] for k in ("model", "platform", "stage", "access", "thinking")})
+            job["blender_mcp"] = row["settings"].get("blender_mcp", False)
             job.update(unit=row["unit"], log_url="/api/logs/" + row["run_id"] + ".log",
                        step_started=row["started"], phase=row["phase"])
             persist()
@@ -508,7 +509,8 @@ def _execute(state, candidates, position=0, recovered=None):
                 audit_id = started.get("run_id")
                 audit.record(audit_id, "settings", "Loop assignment", "recorded", round=job["round"], loop_id=state["id"])
                 platform = started.get("platform", "pi")
-                job.update(phase="Running Vibe" if platform == "vibe" else "Running Pi", platform=platform,
+                job.update(phase={"hermes": "Running Hermes", "vibe": "Running Vibe"}.get(platform, "Running Pi"),
+                           platform=platform, blender_mcp=started.get("blender_mcp", False),
                            access=candidate.get("stage_access", {}).get(str(candidate.get("stage")), candidate.get("default_access", "litellm_api")),
                            model=started.get("model", candidate["model"]), stage=started["stage"],
                            log_url="/api/logs/" + started["log"])

@@ -243,7 +243,7 @@ function markStageRuns(loop) {
   const job = [...(loop.active_runs || []), ...(loop.direct_runs || [])].find(item => item.project === planDialog.dataset.project && item.candidate === planDialog.dataset.candidate);
   const status = job ? {...loop, ...job} : loop;
   if (!planDialog.open) return;
-  const executing = status.status === "running" && ["Running Pi", "Running Vibe"].includes(status.phase)
+  const executing = status.status === "running" && ["Running Pi", "Running Vibe", "Running Hermes"].includes(status.phase)
     && status.project === planDialog.dataset.project && status.candidate === planDialog.dataset.candidate;
   for (const field of el("stage-plan-rows").children) {
     const actual = executing && status.stage === "stage" + field.dataset.stage + ".txt";
@@ -255,6 +255,10 @@ function markStageRuns(loop) {
     field.querySelector(".actual-label").hidden = !actual;
     field.querySelector(".next-label").hidden = !next;
   }
+}
+function agentName(job) {
+  return ({pi:"Pi", vibe:"Vibe", hermes:"Hermes"})[job.platform] ||
+    (job.phase === "Running Vibe" ? "Vibe" : job.phase === "Running Hermes" ? "Hermes" : "Pi");
 }
 function candidateStages(project, candidate) {
   const available = [...project.stages, candidate.stage, ...Object.keys(candidate.stage_platform || {}).map(Number)];
@@ -279,7 +283,8 @@ async function openStagePlan(project, candidate) {
     const stages = candidateStages(project, candidate);
     const original = new Set(stages);
     function choice(c) {
-      return {platform:c.platform.value, access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null};
+      const [platform, mode] = c.platform.value.split(":");
+      return {platform, blender_mcp:mode === "mcp", access:c.access.value, model:c.model.value || null, thinking:c.thinking.value || null};
     }
     function addStage(stage, previous) {
       const field = document.createElement("fieldset"), legend = document.createElement("legend");
@@ -312,12 +317,33 @@ async function openStagePlan(project, candidate) {
         field.append(wrapper);
         return input;
       }
-      const platform = select("Container / agent", Object.entries(profile.images).map(([agent,image]) =>
-        [agent, (agent === "vibe" ? "Vibe" : "Pi") + " · " + image.split("/").pop()]), previous?.platform.value || candidate.stage_platform?.[stage] || "pi");
+      const modes = [];
+      for (const agent of Object.keys(profile.images)) {
+        const client = profile.blender_mcp?.[agent];
+        const label = agentName({platform:agent});
+        if (!client?.required) modes.push([agent, label + " · Direct"]);
+        if (client && stage >= client.from_stage) modes.push([agent + ":mcp", label + " · Blender MCP"]);
+      }
+      const initial = (candidate.stage_platform?.[stage] || "pi") + (candidate.stage_blender_mcp?.[stage] ? ":mcp" : "");
+      const platform = select("Agent / connection", modes, previous?.platform.value || initial);
+      const agent = () => platform.value.split(":")[0];
+      const hint = document.createElement("small");
+      hint.className = "stage-client";
+      function updateClient() {
+        const mcp = platform.value.endsWith(":mcp");
+        const image = profile.images[agent()]?.split("/").pop();
+        const valid = modes.some(([value]) => value === platform.value);
+        platform.setCustomValidity(valid ? "" : "Select an installed agent for this stage.");
+        hint.textContent = !valid ? "Client unavailable" : [
+          image, mcp ? (agent() === "hermes" ? "Isolated Hermes client · shared scene" : "Pi tools · shared scene") : ""
+        ].filter(Boolean).join(" · ");
+        hint.classList.toggle("using-mcp", mcp);
+      }
+      updateClient();
       const access = select("Access", [], "");
       function refreshAccess(previous) {
-        const ids = Object.keys(profile.access[platform.value]);
-        access.replaceChildren(...ids.map(id => new Option(profile.access[platform.value][id].label, id)));
+        const ids = Object.keys(profile.access[agent()] || {});
+        access.replaceChildren(...ids.map(id => new Option(profile.access[agent()]?.[id].label, id)));
         access.parentElement.hidden = ids.length < 2;
         field.classList.toggle("multiple-access", ids.length > 1);
         if (ids.includes(previous)) access.value = previous;
@@ -325,7 +351,7 @@ async function openStagePlan(project, candidate) {
       refreshAccess(previous?.access.value || candidate.stage_access?.[stage] || candidate.default_access);
       const model = select("Model", [], "");
       function refreshModels(previous, initial = false) {
-        const ids = profile.access[platform.value][access.value]?.models || [];
+        const ids = profile.access[agent()]?.[access.value]?.models || [];
         model.replaceChildren();
         const inherits = ids.includes(candidate.model);
         if (inherits) model.add(new Option("Use default · " + candidate.model, ""));
@@ -345,14 +371,15 @@ async function openStagePlan(project, candidate) {
       const thinking = select("Thinking", [["", "Use default · " + (candidate.thinking || "model default")],
         ...["off","minimal","low","medium","high","xhigh","max"].map(t => [t,t])], previous?.thinking.value ?? candidate.stage_thinking?.[stage]);
       function refreshThinking(previous) {
-        const allowed = profile.access[platform.value][access.value]?.thinking;
+        const allowed = profile.access[agent()]?.[access.value]?.thinking;
         const levels = allowed || ["","off","minimal","low","medium","high","xhigh","max"];
         thinking.replaceChildren(...levels.map(t => new Option(t || "Use default · " + (candidate.thinking || "model default"),t)));
         thinking.value = levels.includes(previous) ? previous : (allowed?.includes("medium") ? "medium" : levels[0]);
       }
       refreshThinking(thinking.value);
       access.onchange = () => { refreshModels(model.value); refreshThinking(thinking.value); };
-      platform.onchange = () => { refreshAccess(access.value); access.onchange(); };
+      field.append(hint);
+      platform.onchange = () => { updateClient(); refreshAccess(access.value); access.onchange(); };
       const pos = stages.indexOf(stage);
       rows.insertBefore(field, rows.children[pos] || null);
       const control = {stage, platform, access, model, thinking};
@@ -388,7 +415,7 @@ async function openStagePlan(project, candidate) {
     form.onsubmit = async event => {
       event.preventDefault();
       const changes = controls.filter(c => c.stage === stages[index] || JSON.stringify(choice(c)) !== c.initial);
-      if (changes.some(c => !c.model.reportValidity())) return;
+      if (changes.some(c => !c.platform.reportValidity() || !c.model.reportValidity())) return;
       save.disabled = true;
       const settings = Object.fromEntries(changes.map(c => [c.stage, choice(c)]));
       try {
@@ -521,7 +548,9 @@ async function loadProjects(latest) {
       const name = document.createElement("b"), model = document.createElement("small");
       row.className = "plot-row"; label.className = "plot-label";
       input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
-      name.textContent = c.name; model.textContent = c.stage_model?.[c.stage] || c.model; text.append(name,model);
+      name.textContent = c.name;
+      model.textContent = (c.stage_model?.[c.stage] || c.model) + (c.stage_blender_mcp?.[c.stage] ?
+        " · " + agentName({platform:c.stage_platform?.[c.stage]}) + " · Blender MCP" : ""); text.append(name,model);
       const dataStatus = document.createElement("small");
       dataStatus.className = "data-status" + (c.data_available ? " present" : "");
       dataStatus.textContent = c.data_available ? "/data available" : "/data missing";
@@ -672,8 +701,8 @@ function renderActions(s) {
     [s.direct ? "API run" : "Round " + s.round + "/" + (s.mode === "infinite" ? "∞" : s.rounds), s.project, s.candidate, s.model].filter(Boolean).join(" · ");
   const failedRun = s.failed_runs?.find(job => job.slot === s.slot);
   const lastPhase = failedRun?.phase || s.phase;
-  const step = ["Prepare renderer", "Start container", "Preview"].includes(lastPhase) ? "Preparing"
-    : ["Run Vibe", "Run Pi", "Running Vibe"].includes(lastPhase) ? "Running Pi"
+  const step = ["Prepare renderer", "Start container", "Preview", "Load scene", "Connect Blender MCP"].includes(lastPhase) ? "Preparing"
+    : ["Run Vibe", "Run Pi", "Run Hermes", "Running Vibe", "Running Hermes"].includes(lastPhase) ? "Running Pi"
     : ["Render export", "Container cleanup"].includes(lastPhase) ? "Collecting output" : lastPhase;
   const phase = actions.indexOf(step);
   const completed = s.status === "succeeded";
@@ -703,14 +732,14 @@ async function refreshEvents(s = state) {
   const url = eventUrl;
   const key = JSON.stringify([currentRun, url, s.status, s.phase]);
   if (pendingEvents === key || (loadedEvents === key &&
-      (!["Running Pi","Running Vibe"].includes(s.phase) || s.status !== "running" || Date.now() < nextRead))) return;
+      (!["Running Pi","Running Vibe","Running Hermes"].includes(s.phase) || s.status !== "running" || Date.now() < nextRead))) return;
   pendingEvents = key;
   if (!view.textContent) view.textContent = "Loading events…";
   try {
     const data = await request(url + "?lines=100");
     if (pendingEvents !== key || url !== eventUrl) return;
     view.textContent = data.lines.join("\n") || "No events yet.";
-    if (s.status === "failed" && ["Running Pi","Running Vibe"].includes(s.phase) && s.detail) view.textContent += "\n" + s.detail;
+    if (s.status === "failed" && ["Running Pi","Running Vibe","Running Hermes"].includes(s.phase) && s.detail) view.textContent += "\n" + s.detail;
     loadedEvents = key;
     nextRead = Date.now() + 5000;
   } catch (error) {
@@ -734,7 +763,7 @@ let lastActivity = "", activityView = "";
 function renderLive(s) {
   const panel = el("live-activity");
   const collecting = s.phase === "Collecting output", publishing = s.phase === "Publishing to GitHub";
-  panel.hidden = s.status !== "running" || !(collecting || publishing || ["Running Pi","Running Vibe"].includes(s.phase));
+  panel.hidden = s.status !== "running" || !(collecting || publishing || ["Running Pi","Running Vibe","Running Hermes"].includes(s.phase));
   if (panel.hidden) return;
   const events = s.live_events || [];
   const progress = s.render_view ? "Rendering · " + s.render_view
@@ -815,7 +844,7 @@ async function loadAudit(offset) {
     if (serial !== auditRequest) return;
     const info = page.summary;
     const summary = [
-      info.partial && "Partial history", info.platform, info.access, info.model, info.thinking, info.stage,
+      info.partial && "Partial history", info.platform, info.blender_mcp && "Blender MCP", info.access, info.model, info.thinking, info.stage,
       info.exit_code != null && "Exit " + info.exit_code,
       info.duration_s != null && info.duration_s + " s",
       info.tool_calls && info.tool_calls + " tool calls", info.failed_phase, info.last_error, info.last_http_code && "HTTP " + info.last_http_code,
@@ -908,7 +937,7 @@ function render(loop) {
   selectAudit(s);
   showPastRun(s);
   markStageRuns(loop);
-  el("agent-action-label").textContent = s.phase === "Running Vibe" || s.platform === "vibe" ? "Run Vibe" : "Run Pi";
+  el("agent-action-label").textContent = "Run " + agentName(s) + (s.blender_mcp ? " · Blender MCP" : "");
   renderLive(s);
   renderActions(s.archived ? {} : s);
   if (loop.status === "running" && loop.mode) {
@@ -930,7 +959,7 @@ function render(loop) {
   el("wheel").hidden=!(running||submitting);
   el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with skipped candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
   const agentFinished = s.status === "running" && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
-  if (agentFinished) el("phase").textContent = "✅ " + (s.platform === "vibe" ? "Vibe" : "Pi") + " finished";
+  if (agentFinished) el("phase").textContent = "✅ " + agentName(s) + " finished";
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
   el("phase").className=(s.status==="succeeded" || (agentFinished && !s.cancelling))?"success":(["failed","interrupted"].includes(s.status)?"error":"");
   el("step").textContent=s.candidate?[s.direct ? "API run" : "Round "+s.round+"/"+(s.mode === "infinite" ? "∞" : s.rounds),s.candidate,s.model,s.stage].filter(Boolean).join(" · "):"";
@@ -956,7 +985,7 @@ function render(loop) {
   if (s.archived) el("detail").textContent = s.detail || "";
   if (s.status === "failed" && s.failed_runs?.length) {
     el("detail").textContent = s.failed_runs.map(job => {
-      const agent = job.platform === "vibe" ? "Vibe" : "Pi";
+      const agent = agentName(job);
       const finished = ["Collecting output", "Publishing to GitHub"].includes(job.phase) ? agent + " finished. " : "";
       return job.candidate + " · " + finished + job.phase + " failed. " + job.detail;
     }).join("\n");

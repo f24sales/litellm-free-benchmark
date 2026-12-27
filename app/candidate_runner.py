@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import project_prompt
+from . import blender_clients, project_prompt
 from .prompt_options import SCHEME_PROMPT
 
 
@@ -157,6 +157,12 @@ def pi_options(options, folder):
 
 
 def profile_access(profile, provider, platform):
+    if platform == "hermes":
+        # Hermes uses API credentials only. Never copy a Pi or Vibe login.
+        entries = profile_access(profile, provider, "pi")
+        return {key: dict(item, thinking=[x for x in ("low", "medium", "high")
+                                         if not item.get("thinking") or x in item["thinking"]])
+                for key, item in entries.items() if not item.get("provider")}
     catalog = Path(profile["models"])
     file = catalog.with_name("access.json")
     configured = json.loads(file.read_bytes()).get(platform) if file.is_file() else None
@@ -203,7 +209,7 @@ def validate_access(profile, provider, platform, access, model, effort):
     option = profile_access(profile, provider, platform).get(access)
     if not option or model not in option["models"]:
         raise HTTPException(400, "Select a model available with this access")
-    if option.get("thinking") and effort not in option["thinking"]:
+    if option.get("thinking") and effort not in option["thinking"] and not (platform == "hermes" and effort is None):
         raise HTTPException(400, "Select an available thinking level")
     return option
 
@@ -236,7 +242,7 @@ def prepare(root, project, candidate, *, scheme=False):
     stage_key = stage.stem.removeprefix("stage")
     model = candidate.get("stage_model", {}).get(stage_key, candidate["model"])
     platform = candidate.get("stage_platform", {}).get(stage_key, "pi")
-    if platform not in ("pi", "vibe"):
+    if platform not in ("pi", "vibe", "hermes"):
         raise HTTPException(409, "Unsupported stage platform")
     access = candidate.get("stage_access", {}).get(stage_key, candidate.get("default_access", "litellm_api"))
     effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
@@ -277,6 +283,11 @@ def prepare(root, project, candidate, *, scheme=False):
             if shared.is_dir():
                 args.extend(["--tmpfs", f"/workspace/{shared.relative_to(workspace)}:ro,size=4k"])
     instructions = Path(os.environ.get("ORCHESTRATOR_PROJECTS", root / "data/projects")) / safe_id(project["name"])
+    mcp = candidate.get("stage_blender_mcp", {}).get(stage_key, False)
+    blender_clients.validate(project, instructions, int(stage_key), platform, mcp)
+    if mcp:
+        args.extend(["-e", "BLENDER_MCP_ENABLED=1", "-v",
+                     f"{Path(__file__).with_name('blender.mjs')}:{blender_clients.PI_EXTENSION}:ro"])
     instruction_files = []
     if (instructions / "prompt.txt").exists():
         if not area.is_dir():
@@ -371,11 +382,20 @@ def prepare(root, project, candidate, *, scheme=False):
     if scheme:
         prompt = prompt.rstrip() + "\n\n" + SCHEME_PROMPT
     argv = shlex.split(project["exec_command"])
-    if platform == "vibe":
+    if mcp:
+        prompt += ("\n\nFor this run use Blender MCP instead of the blender-run shell command in infra.txt. "
+                   "Start with get_scene_info. Read and edit files in /workspace. "
+                   "Use execute_blender_code to run the saved build script inside this same Blender session. "
+                   "Keep the required delivery paths. Do not start another Blender process.")
+    if platform == "hermes":
+        argv = ["hermes", "--model", model, "--reasoning", effort or "", prompt]
+    elif platform == "vibe":
         effort = candidate.get("stage_thinking", {}).get(stage_key, candidate.get("thinking"))
         argv = ["python3", "/usr/local/lib/benchmark-vibe-stage.py", session, provider, effort or "", prompt]
     elif argv == ["pi", "%stage_txt%"]:
         argv = ["pi", "--provider", provider, "--model", model]
+        if mcp:
+            argv.extend(["--extension", blender_clients.PI_EXTENSION])
         if preprocessing is not None:
             argv.extend(["--extension", f"{adapter}/images.mjs"])
         overrides = candidate.get("stage_thinking", {})

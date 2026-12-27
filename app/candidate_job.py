@@ -9,7 +9,7 @@ import subprocess
 import sys
 from threading import Event, Thread
 
-from . import audit, blender_quadlet
+from . import audit, blender_clients, blender_quadlet
 
 from .candidate_render import DeliveryError, prepare_render
 from .candidate_runner import RUN_SESSION, ensure_runner
@@ -146,15 +146,26 @@ def execute(podman, plan, ephemeral, run_id):
             audit.record(run_id, "phase", phase, "started")
             render.open_scene(podman, container)
             audit.record(run_id, "phase", phase, "completed")
+        if code == 0 and "BLENDER_MCP_ENABLED=1" in plan[3]:
+            phase = "Connect Blender MCP"
+            audit.record(run_id, "phase", phase, "started")
+            try:
+                blender_clients.preflight(podman, container)
+            except (subprocess.SubprocessError, OSError):
+                raise DeliveryError("Cannot read the Blender MCP scene.", phase=phase) from None
+            audit.record(run_id, "phase", phase, "completed")
         if code == 0:
-            if ephemeral:
+            if ephemeral and argv[0] != "hermes":
                 relay = Thread(
                     target=relay_activity, args=(podman, container, plan[4], feed, run_id, stop), daemon=True
                 )
                 relay.start()
-            phase = "Run Pi" if argv[0] == "pi" else "Run Vibe"
+            phase = {"pi": "Run Pi", "hermes": "Run Hermes"}.get(argv[0], "Run Vibe")
             audit.record(run_id, "phase", phase, "started")
-            code = subprocess.run(pi_command(podman, container, argv)).returncode
+            if argv[0] == "hermes":
+                code = blender_clients.run_hermes(podman, container, plan[3], argv, cidfile.with_name("hermes.cid"), run_id)
+            else:
+                code = subprocess.run(pi_command(podman, container, argv)).returncode
             stop.set()
             if relay:
                 relay.join(timeout=5)
@@ -186,6 +197,8 @@ def execute(podman, plan, ephemeral, run_id):
         stop.set()
         # Reap conmon before the user manager waits for the service cgroup.
         # ExecStopPost remains responsible if this process is interrupted.
+        if argv[0] == "hermes":
+            blender_clients.stop_hermes(podman, cidfile.parent)
         if lease is not None:
             try:
                 blender_quadlet.stop(cidfile.parent)

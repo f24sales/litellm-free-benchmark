@@ -64,3 +64,73 @@ def test_invalid_access_does_not_create_workspace(tmp_path, project):
         plot_setup.create(tmp_path, tmp_path / "project.json", project, item)
     assert error.value.status_code == 400
     assert not (tmp_path / "workspace_plot_06").exists()
+
+
+def test_stage_clients_api_and_launch_plan(tmp_path, project, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import blender_clients, broker, control_mcp, main, runner
+
+    instructions = tmp_path / "data/projects/example"
+    instructions.mkdir(parents=True)
+    (tmp_path / "data/areas/example/plot_05").mkdir(parents=True)
+    source = instructions / "project.json"
+    source.write_text(json.dumps(project))
+    (instructions / "tasks.json").write_text(json.dumps({
+        "from_stage": 1, "before_agent": {"load_scene": True, "render_previous": True},
+        "agent": {"blender_mcp_clients": ["pi", "hermes"]},
+    }))
+    plot_setup.create(tmp_path, source, project,
+                      plot_setup.NewPlot(name="plot_05", profile="plot_02", model="solar", stage=1))
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "PROJECTS", instructions.parent)
+    monkeypatch.setenv("ORCHESTRATOR_PROJECTS", str(instructions.parent))
+    monkeypatch.setattr(main, "call", lambda action, **args: broker.ACTIONS[action](**args))
+    monkeypatch.setattr(main, "BEARER", "fixture")
+    client = TestClient(main.app)
+    client.cookies.set("orchestrator_bearer", "fixture")
+    options = client.get("/api/projects/example/plot-options").json()
+    assert options == control_mcp.invoke("plot_options", {"name": "example"})
+    profile = next(p for p in options["profiles"] if p["name"] == "plot_05")
+    assert profile["blender_mcp"]["hermes"] == {"required": True, "from_stage": 1}
+    assert profile["access"]["hermes"]["grok_litellm"]["models"] == ["grok-test"]
+
+    url = "/api/projects/example/candidates/plot_05/stage-plan"
+
+    def change(platform, enabled=True, stage=1):
+        choice = {"platform": platform, "blender_mcp": enabled, "model": "solar", "thinking": "low"}
+        return client.put(url, json={"stages": {str(stage): choice}})
+
+    for agent in ("pi", "hermes"):
+        assert change(agent).status_code == 200
+        configured = client.get("/api/projects").json()[0]["candidates"][-1]
+        assert configured["stage_blender_mcp"] == {"1": True}
+        assert configured["stage_platform"] == {"1": agent}
+        saved = runner.load_project("example")
+        candidate = saved["candidates"][-1]
+        plan = candidate_runner.prepare(tmp_path, saved, candidate)
+        assert "BLENDER_MCP_ENABLED=1" in plan[3]
+        assert plan[4][0] == agent
+        assert "execute_blender_code" in plan[4][-1]
+        assert run_map.launch_settings("example", candidate, 1)["blender_mcp"]
+        if agent == "pi":
+            assert blender_clients.PI_EXTENSION in plan[4]
+        else:
+            argv = blender_clients.hermes_command("podman", "abc", plan[3], plan[4], tmp_path / "client.cid")
+            assert "--network=container:abc" in argv and "--pull=never" in argv
+            assert "--read-only" in argv and "--rm" in argv
+            assert not any("/.pi/" in value or value.endswith(".env") for value in argv)
+            assert any(value.endswith(":/workspace:rw") for value in argv)
+            assert any(value.endswith(":/instructions/stage1.txt:ro") for value in argv)
+            assert argv[-2:] == ["solar", "low"]
+
+    snapshot = source.read_bytes()
+    assert change("pi", True, 0).status_code == 400
+    assert change("hermes", False).status_code == 400
+    assert change("hermes", "false").status_code == 422
+    assert change("arbitrary").status_code == 422
+    assert source.read_bytes() == snapshot
+    assert change("pi", False).status_code == 200
+    updated = runner.load_project("example")
+    plan = candidate_runner.prepare(tmp_path, updated, updated["candidates"][-1])
+    assert "BLENDER_MCP_ENABLED=1" not in plan[3]
+    assert blender_clients.PI_EXTENSION not in plan[4]

@@ -185,6 +185,7 @@ class RenderPass:
     load_scene: bool = False
     audit_scene: bool = False
     blender_mcp_quadlet: bool = False
+    mcp_client: bool = False
 
     def open_scene(self, podman, container, delivery=None):
         # The in-container API accepts workspace scripts only. Its execution
@@ -210,7 +211,7 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
     raise SystemExit(subprocess.run(["blender-run", f.name]).returncode)
 """
         result = subprocess.run([podman, "exec", "-i", "--user", "builder", "--workdir", "/workspace",
-                                 container, "python3", "-c", launch, str(int(self.blender_mcp_quadlet))],
+                                 container, "python3", "-c", launch, str(int(self.blender_mcp_quadlet or self.mcp_client))],
                                 input=code.encode(), timeout=300)
         if result.returncode:
             if not delivery:
@@ -401,6 +402,9 @@ def prepare_render(args, runtime, owner, argv=None):
     job.load_scene = tasks["before_agent"].get("load_scene", False)
     job.audit_scene = tasks["after_agent"].get("audit_scene", False)
     job.blender_mcp_quadlet = tasks["before_agent"].get("blender_mcp_quadlet", False)
+    job.mcp_client = "BLENDER_MCP_ENABLED=1" in args
+    if job.mcp_client and not job.load_scene:
+        raise ValueError("Blender MCP clients require scene loading")
     if job.blender_mcp_quadlet and not job.load_scene:
         raise ValueError("Blender MCP requires scene loading")
     if job.load_scene and not (scene or job.previous):

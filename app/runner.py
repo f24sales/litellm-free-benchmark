@@ -201,7 +201,7 @@ def record_exit(code, event, started_at):
 def public_project(project):
     return {"name": project["name"], "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
@@ -353,6 +353,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         durable = oneshot.enabled(proj)
         if dry_run:
             return {"candidate": cand, "container": container, "platform": platform, "model": model,
+                    "blender_mcp": c.get("stage_blender_mcp", {}).get(stage.stem[5:], False),
                     "execution": proj.get("execution"),
                     "stage": stage.name, "status": "ready", "remove_container_after_run": remove}, None
         if cand in alive or any(v["container"] == container for v in alive.values()):
@@ -395,7 +396,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
                           "settings": dict(selected, can_cancel_direct=direct),
                           "log": str(logpath), "container": container, "disposable": remove}
         started = _running[cand]["started"].isoformat()
-    return {"candidate": cand, "container": container, "platform": platform, "model": model, "stage": stage.name,
+    return {"candidate": cand, "container": container, "platform": platform, "model": model,
+            "blender_mcp": selected["blender_mcp"], "stage": stage.name,
             "unit": selected.get("unit"), "started": started, "run_id": logpath.stem, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
 
 

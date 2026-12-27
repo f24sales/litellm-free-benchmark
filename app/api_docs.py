@@ -48,6 +48,23 @@ class EventLog(Message):
     runs: list[RunRecord] | None = None
 
 
+class BlenderClient(Message):
+    from_stage: int
+    required: bool
+
+
+class PlotProfile(Message):
+    name: str
+    images: dict[str, str]
+    access: dict[str, dict]
+    blender_mcp: dict[str, BlenderClient]
+
+
+class PlotOptions(Message):
+    profiles: list[PlotProfile]
+    areas: list[str] | None = None
+
+
 class Candidate(Message):
     name: str
     plot: str
@@ -55,6 +72,8 @@ class Candidate(Message):
     model: str
     stage: int
     data_available: bool
+    stage_blender_mcp: dict[str, bool] = {}
+    stage_platform: dict[str, str] = {}
 
 
 class Execution(Message):

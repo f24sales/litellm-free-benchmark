@@ -33,6 +33,7 @@ TOOLS = [
     tool("loop_status", "Read the current loop, live events and direct_runs.", {}, []),
     tool("run_candidate", "Start one standalone job. Set dry_run to validate only.",
          {**TARGET, "dry_run": {"type": "boolean"}}, ["name", "cand"]),
+    tool("plot_options", "List model access, agents and supported Blender MCP stages.", {"name": TEXT}, ["name"]),
     tool("projects", "List candidates, available stages and session volumes.", {}, []),
     tool("cancel", "Stop a loop or candidate by ID. For a direct job use scope and loop_id direct and its exact log_url.",
          {"loop_id": TEXT, "scope": {"enum": ["candidate", "loop", "direct"]}, "log_url": TEXT}, ["scope", "loop_id"]),
@@ -72,6 +73,8 @@ def invoke(name, args):
         expected = {"stage": int, "dry_run": bool, "offset": int, "limit": int}.get(key, str)
         if type(value) is not expected:
             raise ValueError("Invalid parameter type")
+    if name == "plot_options":
+        return main.plot_options(**args)
     if name == "run_history":
         return main.latest_log(lines=1, history=True)["runs"]
     if name in ("benchmark_map", "loop_status"):

@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import audit, loops, runner, plot_setup, project_prompt, gallery, gallery_job
+from . import audit, blender_clients, loops, runner, plot_setup, project_prompt, gallery, gallery_job
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -25,7 +25,7 @@ def plot_options(name):
     project = runner.load_project(name)
     areas = runner.ROOT / "data/areas" / name
     used = {c.get("plot", c["name"]) for c in project["candidates"]}
-    return {"profiles": plot_setup.choices(runner.ROOT, project),
+    return {"profiles": plot_setup.choices(runner.ROOT, project, runner.PROJECTS / name),
             "areas": sorted(p.name for p in areas.iterdir() if p.is_dir() and p.name not in used)
             if areas.is_dir() else None}
 
@@ -70,7 +70,8 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
             raise HTTPException(409, f"Stages through {floor} are protected")
         if removed & plan.keys() or any(stage < 0 for stage in plan):
             raise HTTPException(409, "Reload the available stages")
-        for row in plan.values():
+        for stage, row in plan.items():
+            blender_clients.validate(project, runner.PROJECTS / name, stage, row.platform, row.blender_mcp)
             validate_access(profiles[cand], provider, row.platform, row.access, row.model or default, row.thinking)
         source = runner.PROJECTS / name / "project.json"
         raw = json.loads(source.read_bytes())
@@ -85,7 +86,9 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
             candidate["starting_stage"] = starting_stage
         # Replace submitted rows only. A null value restores the candidate default.
         touched = {str(n) for n in plan.keys() | removed}
-        for field in ("model", "thinking", "platform", "access"):
+        for field in ("model", "thinking", "platform", "access", "blender_mcp"):
+            if field == "blender_mcp" and "stage_blender_mcp" not in candidate and not any(r.blender_mcp for r in plan.values()):
+                continue
             values = candidate.setdefault("stage_" + field, {})
             for key in touched:
                 values.pop(key, None)

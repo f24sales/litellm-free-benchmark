@@ -63,6 +63,9 @@ def tool_label(call):
     args = call.get("arguments") or {}
     if not isinstance(args, dict):
         return "Tool call"
+    if name in ("blender_look", "blender_get_addon_status", "blender_get_scene_info", "blender_get_object_info", "blender_execute_blender_code",
+                "blender_get_viewport_screenshot"):
+        return "Blender · " + name.removeprefix("blender_")
     if name == "bash":
         return command_label(args.get("command"))
     if name in ("write", "edit", "read", "find", "grep", "ls"):
@@ -319,7 +322,7 @@ def observed_jobs(state, previous):
                 job.update(recover_settings(job, STATE.parent, exchange("projects", {}, 5)["result"]))
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-            job["phase"] = {"pi": "Running Pi", "vibe": "Running Vibe"}.get(job.get("platform"), "Running")
+            job["phase"] = {"pi": "Running Pi", "vibe": "Running Vibe", "hermes": "Running Hermes"}.get(job.get("platform"), "Running")
         direct[url] = job
     return active + list(direct.values()), direct
 
@@ -351,7 +354,7 @@ def main():
             views = {}
             for job in jobs:
                 log = job.get("log_url")
-                if job.get("phase") not in ("Running Pi", "Running Vibe", "Collecting output", "Publishing to GitHub") or not log:
+                if job.get("phase") not in ("Running Pi", "Running Vibe", "Running Hermes", "Collecting output", "Publishing to GitHub") or not log:
                     continue
                 if (job["phase"] == "Collecting output" and outgoing.get("id") == state["id"]
                         and outgoing.get("status") == "running" and job.get("slot", 1) != 1):
@@ -377,7 +380,7 @@ def main():
                                     audit.record(run_id, "tool", **event)
                             activity.events.clear()
                             activity.events.extend(feed)
-                    elif session is None:
+                    elif session is None and job.get("platform") != "hermes":
                         session = (vibe_journal(job, started) if isinstance(activity, VibeActivity)
                                    else session_for(job, started, activity))
                     if feed is None and session:

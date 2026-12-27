@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import blender_clients
 from .candidate_runner import profile_access, api_models, safe_id, stage_files
 
 Effort = Literal["low", "medium", "high"]
@@ -17,7 +18,8 @@ Effort = Literal["low", "medium", "high"]
 class StageChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     access: str = "litellm_api"
-    platform: Literal["pi", "vibe"] = "pi"
+    platform: Literal["pi", "vibe", "hermes"] = "pi"
+    blender_mcp: bool = Field(False, strict=True, description="Connect the selected agent to the active Blender scene. Check plot-options for eligible agents and stages. Required for Hermes.")
     model: str | None = None
     thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
@@ -52,7 +54,8 @@ def catalog(root, profile, name):
     return env, api_models(profile, provider)
 
 
-def choices(root, project):
+def choices(root, project, project_dir=None):
+    clients = blender_clients.options(project, project_dir or root / "data/projects" / project["name"])
     result = []
     installed = profiles(root, project)
     for candidate in project["candidates"]:
@@ -66,7 +69,14 @@ def choices(root, project):
                 images["vibe"] = installed[name]["vibe_image"]
             provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
             access = {agent: profile_access(installed[name], provider, agent) for agent in available}
+            if "hermes" in clients:
+                options = profile_access(installed[name], provider, "hermes")
+                if options:
+                    images["hermes"] = project["image"]
+                    access["hermes"] = options
+                    available["hermes"] = list(dict.fromkeys(m for item in options.values() for m in item["models"]))
             result.append(dict(name=name, models=models, default_model=candidate["model"], images=images,
+                               blender_mcp={k: v for k, v in clients.items() if k in access},
                                models_by_platform=available, access=access))
     return result
 

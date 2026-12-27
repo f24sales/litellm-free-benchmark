@@ -8,6 +8,7 @@ from .run_history import read_event
 def launch_settings(name, candidate, stage):
     key = str(stage)
     return dict(project=name, stage=f"stage{key}.txt",
+                blender_mcp=candidate.get("stage_blender_mcp", {}).get(key, False),
                 platform=candidate.get("stage_platform", {}).get(key, "pi"),
                 access=candidate.get("stage_access", {}).get(key, candidate.get("default_access", "litellm_api")),
                 model=candidate.get("stage_model", {}).get(key, candidate["model"]),
@@ -35,5 +36,5 @@ def direct_jobs(health, active, known):
             continue
         job = {**known.get(url, {}), **item}
         job.update(direct=True, status="running", step_started=job["started"])
-        job["phase"] = {"pi": "Running Pi", "vibe": "Running Vibe"}.get(job.get("platform"), "Running")
+        job["phase"] = {"pi": "Running Pi", "vibe": "Running Vibe", "hermes": "Running Hermes"}.get(job.get("platform"), "Running")
         yield job
