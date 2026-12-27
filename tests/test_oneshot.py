@@ -137,3 +137,38 @@ def test_incomplete_delivery_stops_before_collection(job, monkeypatch):
     assert handle.state["exit_code"] == 1
     snapshot.assert_not_called()
     push.assert_not_called()
+
+
+@pytest.mark.parametrize("exit_code", [1, 137])
+def test_nonzero_exit_skips_only_that_candidate_on_future_turns(job, monkeypatch, exit_code):
+    _, project, _ = job
+    names = ("left", "middle", "right")
+    project["candidates"] = [dict(name=name, model="model", stage=1) for name in names]
+    calls = []
+
+    def launch(project_name, candidate, *, assignment, **kwargs):
+        turn = assignment["round"]
+        calls.append((candidate, turn))
+        run_id = f"{candidate}-20261227T00000{turn}Z"
+        handle = Mock()
+        handle.state = dict(run_id=run_id, unit=run_id + ".service", started=loops.now(),
+                            phase="Running Pi", entry={"path": run_id},
+                            settings=dict(platform="pi", model="model", stage="stage1.txt",
+                                          access="api", thinking="high"))
+        handle.wait.return_value = exit_code if (candidate, turn) == ("middle", 2) else 0
+        return dict(run_id=run_id, log=run_id + ".log", unit=handle.state["unit"]), handle
+
+    monkeypatch.setattr(runner, "load_project", lambda name: project)
+    monkeypatch.setattr(runner, "start_candidate", launch)
+    monkeypatch.setattr(runner, "runtime", lambda: {"max_containers": 1})
+    monkeypatch.setattr(runner, "health", lambda: {"running": []})
+    loops.start(4, ["island"])
+    with loops._changed:
+        assert loops._changed.wait_for(lambda: not loops._active, timeout=5)
+
+    assert calls == [(name, turn) for turn in range(1, 5) for name in names
+                     if name != "middle" or turn <= 2]
+    state = loops.status()
+    assert state["status"] == "finished_with_skips"
+    assert state["completed"] == 9 and state["skipped"] == 1
+    assert [row["candidate"] for row in state["deselected"]] == ["middle"]
