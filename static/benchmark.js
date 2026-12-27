@@ -965,10 +965,19 @@ function monitor(loop) {
     if (job.log_url) records.set(job.log_url, {...records.get(job.log_url), ...job, status:"failed"});
   }
   jobs.push(...[...records.values()].filter(item => item.status !== "running"));
+  // Keep the newest launch first, including API runs and repeated plots.
+  const started = job => Date.parse(job.started) || candidateStart(job) || 0;
+  jobs.sort((a, b) => started(b) - started(a) || (b.slot || 0) - (a.slot || 0));
   const picker = el("monitor-select");
   el("monitor-picker").hidden = !jobs.length;
   const signature = JSON.stringify(jobs.map(j => [key(j), j.status, j.round, j.started, j.model, j.direct]));
   if (signature !== runListSignature) {
+    // A status update or a history refresh must preserve manual selection.
+    const first = jobs[0];
+    if (first && !Array.from(picker.options).some(option => option.value === key(first)
+        || (first.status === "running" && !first.direct && option.value === loop.id + ":" + first.slot))) {
+      monitored = key(first);
+    }
     runListSignature = signature;
     picker.replaceChildren(...jobs.map(item => {
       const label = [outcomes[item.status], item.candidate, runTime(item),
@@ -1080,8 +1089,6 @@ function showPastRun(job) {
 }
 
 function render(loop) {
-  if (loop.id !== state.id && !loop.direct_runs?.some(job => job.log_url === monitored)) monitored = "";
-  if (loop.direct_runs?.length && !state.direct_runs?.length && loop.status !== "running") monitored = "";
   if (loop.direct_runs === undefined) loop.direct_runs = state.direct_runs || [];
   const s = monitor(loop);
   monitoredStart = s.archived ? Date.parse(s.started) : s.status === "running" && s.candidate ? candidateStart(s) : Date.parse(s.started);
