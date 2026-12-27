@@ -9,3 +9,4 @@ custom/*/local.json
 pi-env/**/*.env
 custom/*/podman.json
 pi-env/*/models.json
+custom/*/templates/

@@ -6,7 +6,7 @@ independently of the web service, including optional live activity.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Message(BaseModel):
@@ -54,6 +54,7 @@ class BlenderClient(Message):
 
 
 class PlotProfile(Message):
+    template: bool = Field(False, description="A reusable runner for creating candidates without copying an existing plot.")
     name: str
     images: dict[str, str]
     access: dict[str, dict]

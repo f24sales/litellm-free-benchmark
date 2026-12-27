@@ -174,20 +174,56 @@ function fillSelect(input, values, preferred) {
   input.replaceChildren(...values.map(v => new Option(v,v)));
   if (values.includes(preferred)) input.value = preferred;
 }
+const newAgent = el("new-agent"), newAccess = el("new-access");
+let accessChoices = [];
 function showModels() {
-  const profile = dialogProfiles.find(p => p.name === form.elements.profile.value);
-  const option = profile?.access.pi[form.elements.access.value];
-  fillSelect(form.elements.model, option?.models || [], profile?.default_model);
+  const option = accessChoices[newAccess.value]?.option;
+  const models = form.elements.model;
+  models.replaceChildren(new Option("Select model", ""), ...(option?.models || []).map(id => new Option(id, id)));
+  const levels = option?.thinking || ["low", "medium", "high"];
+  form.elements.thinking.replaceChildren(new Option(option?.thinking ? "Select thinking" : "Model default", ""),
+    ...levels.map(t => new Option(t, t)));
+  form.elements.thinking.required = !!option?.thinking;
+}
+function supports(profile, mode) {
+  const [agent, connection] = mode.split(":");
+  const rule = profile.blender_mcp?.[agent];
+  if (!profile.access[agent]) return false;
+  return connection ? rule && Number(form.elements.stage.value) >= rule.from_stage : !rule?.required;
 }
 function showPlotAccess() {
-  const profile = dialogProfiles.find(p => p.name === form.elements.profile.value);
-  const choices = Object.entries(profile?.access.pi || {}).filter(([id, option]) =>
-    id === "litellm_api" || option.pi_provider);
-  form.elements.access.replaceChildren(...choices.map(([id, option]) => new Option(option.label, id)));
+  const agent = newAgent.value.split(":")[0];
+  accessChoices = [];
+  newAccess.replaceChildren(new Option("Select access", ""));
+  for (const profile of dialogProfiles) {
+    if (!supports(profile, newAgent.value)) continue;
+    for (const [access, option] of Object.entries(profile.access[agent])) {
+      if (access !== "litellm_api" && !option.pi_provider && !(profile.template && access === "mistral_oauth")) continue;
+      const label = profile.template ? option.label : profile.name + " · " + option.label;
+      newAccess.add(new Option(label, String(accessChoices.length)));
+      accessChoices.push({profile:profile.name, access, option});
+    }
+  }
   showModels();
 }
-form.elements.profile.onchange = showPlotAccess;
-form.elements.access.onchange = showModels;
+function showAgents() {
+  const modes = [["pi", "Pi · Direct"], ["pi:mcp", "Pi · Blender MCP"],
+    ["vibe", "Vibe · Direct"], ["hermes:mcp", "Hermes · Blender MCP"]];
+  newAgent.replaceChildren(new Option("Select agent", ""));
+  for (const [mode, label] of modes) {
+    if (dialogProfiles.some(p => supports(p,mode) && (mode !== "vibe" || p.template))) {
+      newAgent.add(new Option(label, mode));
+    }
+  }
+  const reusable = dialogProfiles.some(p => p.template);
+  form.elements.stage_zero.parentElement.hidden = reusable;
+  form.elements.stage_zero.disabled = reusable;
+  el("new-thinking").textContent = reusable ? "Thinking" : "Default thinking";
+  showPlotAccess();
+}
+form.elements.stage.onchange = showAgents;
+newAgent.onchange = showPlotAccess;
+newAccess.onchange = showModels;
 function locationPicker(host, maps, current, onPick) {
   host.replaceChildren();
   if (!maps?.length) return () => ({});
@@ -211,6 +247,11 @@ function locationPicker(host, maps, current, onPick) {
     const values = [...maps.find(m => m.id === map.value).plots];
     if (current && currentMap === map.value) values.unshift(current.plot);
     fillSelect(plot, values);
+    if (!current) {
+      plot.prepend(new Option("Select plot", "", true, true));
+      plot.required = true;
+      plot.value = "";
+    }
     onPick?.(plot.value);
   }
   map.onchange = updatePlots;
@@ -232,8 +273,7 @@ async function addPlot(project) {
   el("plot-error").textContent = "";
   fillSelect(form.elements.stage, project.stages.map(String), "0");
   dialogProfiles = [];
-  fillSelect(form.elements.profile, [], "");
-  showPlotAccess();
+  showAgents();
   el("create-plot").disabled = true;
   dialog.showModal();
   try {
@@ -262,9 +302,9 @@ async function addPlot(project) {
     }
     if (mapped ? !options.maps.some(m => m.plots.length) : options.areas?.length === 0)
       throw Error("No free plots in this project.");
-    dialogProfiles = options.profiles;
-    fillSelect(form.elements.profile, dialogProfiles.map(p=>p.name));
-    showPlotAccess();
+    const templates = options.profiles.filter(p => p.template);
+    dialogProfiles = templates.length ? templates : options.profiles;
+    showAgents();
     if (!dialogProfiles.length || !project.stages.length) throw Error("This project needs an installed profile and a stage.");
     el("create-plot").disabled = false;
   } catch (error) { if(version === dialogVersion) el("plot-error").textContent = error.message; }
@@ -274,7 +314,10 @@ dialog.onclose = () => { dialogVersion++; };
 form.onsubmit = async event => {
   event.preventDefault();
   const project = dialogProject, body = Object.fromEntries(new FormData(form));
-  Object.assign(body, newLocation());
+  const selected = accessChoices[newAccess.value];
+  if (!selected) return;
+  Object.assign(body, newLocation(), {profile:selected.profile, access:selected.access,
+    platform:newAgent.value.split(":")[0], blender_mcp:newAgent.value.endsWith(":mcp")});
   body.stage = Number(body.stage);
   body.thinking ||= null;
   body.stage_zero ||= null;
@@ -331,7 +374,7 @@ async function openStagePlan(project, candidate) {
     const {profiles, maps} = await request(path + "/plot-options");
     if (planDialog.dataset.project !== project.name || planDialog.dataset.candidate !== candidate.name) return;
     const locationChoice = locationPicker(el("plan-location"), maps, candidate);
-    const profile = profiles.find(p => p.name === candidate.name);
+    const profile = profiles.find(p => !p.template && p.name === candidate.name);
     if (!profile) throw Error("Pi profile unavailable");
     const controls = [];
     const stages = candidateStages(project, candidate);
@@ -595,7 +638,9 @@ async function loadProjects(latest) {
       parent.checked = n > 0 && n === children.length;
       parent.indeterminate = n > 0 && n < children.length;
       parent.disabled = !children.some(input => !input.disabled);
-      count.textContent = [...summary, n + " / " + children.length + " selected"].join(" · ");
+      const free = p.maps?.reduce((total, map) => total + map.plots.length, 0);
+      count.textContent = !children.length && free ? free + (free === 1 ? " free plot" : " free plots")
+        : [...summary, n + " / " + children.length + " selected"].join(" · ");
     }
     group.refreshCount = refresh;
     function choose(input,checked) {
@@ -677,7 +722,7 @@ async function loadProjects(latest) {
     refresh();
     if (!expandedBefore.has(p.name)) {
       expandedBefore.add(p.name);
-      if (projects.length === 1) expanded.add(p.name);
+      if (projects.length === 1 || !children.length) expanded.add(p.name);
     }
     disclose(expanded.has(p.name)); group.append(head,body); box.append(group);
   }

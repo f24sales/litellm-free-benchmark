@@ -151,23 +151,30 @@ Use `plot.centre_m` and `plot.size_m` (two numbers each), plus
 coordinate pairs in meters per volume. The drawing shows footprint extents,
 not interior measurements. Preview files stay in the local rendering cache.
 
-### Pi access when adding candidates
+### Creating candidates in an empty project
 
-Read `GET /api/projects/{name}/plot-options`. Choose an available area, a
-runner template from `profiles[].name`, and an installed Pi access ID from
-that template's `access.pi`. Use a model listed for the chosen access.
+Start with `"candidates": []`. The operator can install reusable runner profiles
+under `custom/<project>/templates/<profile>/` on the runner host. Each folder
+contains a `profile.json` with the same `models`, `options` and optional
+`pi_profiles`, `vibe_image` and `access.mistral_oauth` fields as a Podman
+profile, plus a private `.env` (mode 0600) with `OPENAI_V1_URL`,
+`OPENAI_V1_KEY` and `PI_PROVIDER_ALIAS`. Keep these files outside Git.
+A template reserves no plots. New candidates get their own workspace and
+listener credential. Only the selected stage initially has a model.
 
-Example request body for `POST /api/projects/{name}/plots`
+Read `GET /api/projects/{name}/plot-options` or MCP `plot_options`.
+Choose a free plot under `maps[].plots`, a profile marked `template: true`,
+and a model from its `access[platform][access].models`. Use the advertised
+thinking levels and Blender MCP stage requirements. Send the selection to
+`POST /api/projects/{name}/plots` or MCP `create_plot` (include `project` for MCP).
 
 ```json
-{"name":"plot_05","profile":"plot_02","access":"grok_litellm","model":"grok-4.7","stage":0}
+{"name":"plot_07","map_id":"Mainau","plot":"plot_07","profile":"litellm-free","platform":"pi","access":"litellm_api","model":"performance","stage":0}
 ```
 
-A registered Pi profile ID can also be used as `profile` without a template.
-If a template is supplied without `access`, its base catalog takes priority.
-A model offered by exactly one additional Pi profile selects that profile.
-The runner stores the ID in `default_access`. Individual `stage_access`
-settings take precedence. Existing candidates default to `litellm_api`.
+Projects without reusable templates can use an existing candidate profile.
+They retain the default model and access behavior. A registered Pi profile
+ID can also be used as `profile`. Stage-specific overrides take precedence.
 
 ## Maps and plot ownership
 

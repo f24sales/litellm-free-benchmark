@@ -90,3 +90,44 @@ def test_existing_work_and_untrusted_locations(maps):
     with pytest.raises(HTTPException) as error:
         broker.candidate("first", dict(name="new", map_id="Island", plot="plot_02", model="test", workspace="invalid"))
     assert error.value.status_code == 409
+
+
+def test_empty_project_first_candidate_api(maps, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    source = runner.PROJECTS / "first/project.json"
+    project = json.loads(source.read_text())
+    project["candidates"] = []
+    source.write_text(json.dumps(project))
+    custom = maps / "custom/first"
+    podman = custom / "podman.json"
+    template = custom / "templates/litellm-free"
+    template.mkdir(parents=True)
+    (template / "profile.json").write_text(json.dumps(json.loads(podman.read_text())["seed"]))
+    podman.write_text("{}")
+    env = (maps / "pi-env/first/seed.env").rename(template / ".env")
+    env.write_text(env.read_text() + "OTHER_SECRET=never-copy\n")
+    env.chmod(0o600)
+    monkeypatch.setattr(main, "BEARER", "fixture")
+    client = TestClient(main.app)
+    client.cookies.set("orchestrator_bearer", "fixture")
+    url = "/api/projects/first"
+    options = client.get(url + "/plot-options")
+    assert options.status_code == 200, options.text
+    assert "never-copy" not in options.text and str(maps) not in options.text
+    profile, = options.json()["profiles"]
+    assert profile["template"] and profile["name"] == "litellm-free"
+    body = dict(name="plot_03", map_id="Island", plot="plot_03", profile=profile["name"],
+                stage=0, platform="pi", model="test", thinking="medium", access="litellm_api")
+    assert client.post(url + "/plots", json=dict(body, access="missing")).status_code == 400
+    assert not (maps / "first/workspace_plot_03").exists()
+    response = client.post(url + "/plots", json=body)
+    assert response.is_success, response.text
+    assert (maps / "first/workspace_plot_03").is_dir()
+    created = maps / "pi-env/first/plot_03.env"
+    assert "never-copy" not in created.read_text() and created.stat().st_mode & 0o077 == 0
+    candidate, = runner.load_project("first")["candidates"]
+    assert candidate["model"] == "" and candidate["stage_model"] == {"0": "test"}
+    assert candidate["stage_thinking"] == {"0": "medium"}
+    assert "plot_03" not in control_mcp.invoke("plot_options", {"name":"second"})["maps"][0]["plots"]
+    assert client.post("/api/projects/second/plots", json=dict(body, profile="seed")).status_code == 409

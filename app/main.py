@@ -223,8 +223,11 @@ def create_plot(name: str, body: NewPlot):
 
     For a mapped project select map_id and plot from plot-options. The candidate
     name is independent of the plot ID. An occupied plot returns HTTP 409.
-    Use a template name from plot-options as profile, and an ID from its
-    access.pi map as access. Use an exact model ID from that access.
+    Use a profiles[].name from plot-options with template=true as profile, even
+    when the project has no candidates. Select platform and an access key from
+    access[platform]. Use an exact model ID from that access. Hermes requires
+    blender_mcp=true. A template configures only the selected stage.
+    Projects without templates can still use their installed Pi profiles.
     An installed Pi profile ID can also be supplied directly as profile.
     """
     return call("createPlot", name=name, candidate=body.model_dump())
