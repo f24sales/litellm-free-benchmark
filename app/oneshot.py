@@ -243,6 +243,7 @@ if __name__ == "__main__":
         sys.exit(run(record))
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     try:
+        candidate_job.blender_quadlet.stop(cidfile.parent)
         if cidfile.is_file():
             subprocess.run([runner.PODMAN, "rm", "--ignore", "--force", "--cidfile", str(cidfile)],
                            timeout=75, check=True)

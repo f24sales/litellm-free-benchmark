@@ -9,7 +9,7 @@ import subprocess
 import sys
 from threading import Event, Thread
 
-from . import audit
+from . import audit, blender_quadlet
 
 from .candidate_render import DeliveryError, prepare_render
 from .candidate_runner import RUN_SESSION, ensure_runner
@@ -122,8 +122,12 @@ def execute(podman, plan, ephemeral, run_id):
         "recorded",
         prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
     )
+    lease = None
     try:
-        ensure_runner(podman, plan, cidfile=cidfile)
+        if render and getattr(render, "blender_mcp_quadlet", False) is True:
+            lease = blender_quadlet.start(podman, plan, cidfile)
+        else:
+            ensure_runner(podman, plan, cidfile=cidfile)
     except Exception as error:
         audit.record(run_id, "phase", "Start container", "failed", error_type=type(error).__name__)
         raise
@@ -137,6 +141,11 @@ def execute(podman, plan, ephemeral, run_id):
             audit.record(run_id, "phase", phase, "started")
             code = render.preview(podman, container)
             audit.record(run_id, "phase", phase, "failed" if code else "completed", code=code)
+        if code == 0 and render and getattr(render, "load_scene", False) is True:
+            phase = "Load scene"
+            audit.record(run_id, "phase", phase, "started")
+            render.open_scene(podman, container)
+            audit.record(run_id, "phase", phase, "completed")
         if code == 0:
             if ephemeral:
                 relay = Thread(
@@ -158,6 +167,8 @@ def execute(podman, plan, ephemeral, run_id):
             phase = "Check delivery"
             audit.record(run_id, "phase", phase, "started")
             scene = render.check_delivery()
+            if getattr(render, "audit_scene", False) is True:
+                render.open_scene(podman, container, scene)
             audit.record(run_id, "phase", phase, "completed")
             phase = "Render export"
             audit.record(run_id, "phase", phase, "started")
@@ -175,6 +186,11 @@ def execute(podman, plan, ephemeral, run_id):
         stop.set()
         # Reap conmon before the user manager waits for the service cgroup.
         # ExecStopPost remains responsible if this process is interrupted.
+        if lease is not None:
+            try:
+                blender_quadlet.stop(cidfile.parent)
+            finally:
+                lease.close()
         cleanup = subprocess.run([podman, "rm", "--force", "--ignore", container], timeout=60)
         audit.record(
             run_id,

@@ -98,3 +98,22 @@ Use **Monitor run → Run audit** for the selected launch. The live feed and the
 The Oracle host keeps private files under `~/data/benchmark-audits/<candidate>/<UTC timestamp>.jsonl`. Closed audits expire after 30 days. The observer reconciles existing launch markers, safe diagnostics and manifests after restarts. Imported history has `partial=true`. Event times marked `time_source=exit` use the recorded end time because the original line had no timestamp. A missing tool journal is marked incomplete.
 
 Prompt and stage revisions are SHA-256 fingerprints. Tool records use safe command labels, correlated call IDs and status changes. Arbitrary arguments, raw logs, secrets, prompts, reasoning and tool outputs are excluded. HTTP failures, retries and model selections are limited to what the agent reports. The audit cannot reconstruct internal gateway attempts or deleted sessions. The files are operational logs, not tamper-proof records.
+
+### Stage sequences and Blender sessions
+
+Choose **Loop → Stage sequence** or send `"stage_range": {"first": 1, "last": 5}`
+to `POST /api/loop`. Both ends are inclusive. Each candidate advances one
+stage on each turn. The sequence leaves saved starting stages unchanged.
+A failed candidate drops out of the rotation. Other candidates continue.
+
+For disposable user OneShots, the private project's `tasks.json` can set
+`before_agent.load_scene` and `after_agent.audit_scene` to true. The private
+renderer must implement `load_plot(path, audit=False)`. The runner loads
+the previous snapshot or base scene after preview, then checks the saved
+delivery before export. The source remains read-only.
+
+Optionally enable `before_agent.blender_mcp_quadlet` with `load_scene` and
+one parallel slot. This starts the same container plan through a transient
+user Quadlet instead of the normal Podman launch. MCP listens on container
+loopback port 8000. The API, agent and previews share one Blender process.
+The unit is removed after the job. No token or prompt is stored in the unit.

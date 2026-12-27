@@ -100,6 +100,10 @@ def read_tasks(project, stage):
             raise ValueError(f"Expected a boolean for {section}.{key}")
     if type(tasks["before_agent"].get("isolate_stage", False)) is not bool:
         raise ValueError("Expected a boolean for before_agent.isolate_stage")
+    for section, key in (("before_agent", "load_scene"), ("before_agent", "blender_mcp_quadlet"),
+                         ("after_agent", "audit_scene")):
+        if type(tasks[section].get(key, False)) is not bool:
+            raise ValueError(f"Expected a boolean for {section}.{key}")
     scene = tasks["before_agent"].get("base_scene")
     if scene is not None and (not isinstance(scene, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]blend", scene)):
         raise ValueError("Invalid base scene filename")
@@ -159,6 +163,40 @@ class RenderPass:
     previous: tuple | None = None
     require_delivery: bool = False
     existing: frozenset = frozenset()
+    load_scene: bool = False
+    audit_scene: bool = False
+    blender_mcp_quadlet: bool = False
+
+    def open_scene(self, podman, container, delivery=None):
+        # The in-container API accepts workspace scripts only. Its execution
+        # takes place in the same Blender process as MCP and the preview pass.
+        target = str(self.export / delivery) if delivery else (
+            "/instructions/previous.blend" if self.previous else "/instructions/base.blend")
+        code = ("import runpy\nrunpy.run_path('/instructions/render.py')['load_plot']("
+                + repr(target) + ", audit=" + repr(bool(delivery)) + ")\n")
+        launch = """
+import socket, subprocess, sys, tempfile, time
+if sys.argv[1] == "1":
+    for attempt in range(90):
+        try:
+            with socket.create_connection(("127.0.0.1", 8000), timeout=1):
+                break
+        except OSError:
+            time.sleep(1)
+    else:
+        raise SystemExit("Blender MCP unavailable")
+with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", suffix=".py") as f:
+    f.write(sys.stdin.read())
+    f.flush()
+    raise SystemExit(subprocess.run(["blender-run", f.name]).returncode)
+"""
+        result = subprocess.run([podman, "exec", "-i", "--user", "builder", "--workdir", "/workspace",
+                                 container, "python3", "-c", launch, str(int(self.blender_mcp_quadlet))],
+                                input=code.encode(), timeout=300)
+        if result.returncode:
+            raise DeliveryError("Scene audit failed. Check the survey plate and template geometry."
+                                if delivery else "Unable to load the selected Blender scene.")
+
 
     def prepare_review(self, args, runtime, project, candidate, relative):
         source = previous_build(project, candidate, relative, self.before)
@@ -345,6 +383,13 @@ def prepare_render(args, runtime, owner, argv=None):
                 or not scene.is_file() or not scene.stat().st_size):
             raise ValueError("Missing or invalid project base scene")
         args[-1:-1] = ["-v", f"{scene}:/instructions/base.blend:ro"]
+    job.load_scene = tasks["before_agent"].get("load_scene", False)
+    job.audit_scene = tasks["after_agent"].get("audit_scene", False)
+    job.blender_mcp_quadlet = tasks["before_agent"].get("blender_mcp_quadlet", False)
+    if job.blender_mcp_quadlet and not job.load_scene:
+        raise ValueError("Blender MCP requires scene loading")
+    if job.load_scene and not (base or job.previous):
+        raise ValueError("Scene loading requires a previous delivery or base scene")
     if tasks["before_agent"].get("isolate_stage"):
         isolate_stage(args, runtime, mounts, stage)
     if job.review and argv:
