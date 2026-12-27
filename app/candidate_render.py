@@ -14,6 +14,10 @@ from .candidate_runner import safe_id
 class DeliveryError(RuntimeError):
     """Safe to expose to operators. Never include untrusted file content or names."""
 
+    def __init__(self, message, *, phase="Check delivery"):
+        super().__init__(message)
+        self.phase = phase
+
 
 def next_delivery_stem(stage, month, names):
     prefix = f"stage{int(stage[5:-4]):02d}_{month}"
@@ -101,12 +105,14 @@ def read_tasks(project, stage):
     if type(tasks["before_agent"].get("isolate_stage", False)) is not bool:
         raise ValueError("Expected a boolean for before_agent.isolate_stage")
     for section, key in (("before_agent", "load_scene"), ("before_agent", "blender_mcp_quadlet"),
-                         ("after_agent", "audit_scene")):
+                         ("before_agent", "base_with_previous"), ("after_agent", "audit_scene")):
         if type(tasks[section].get(key, False)) is not bool:
             raise ValueError(f"Expected a boolean for {section}.{key}")
     scene = tasks["before_agent"].get("base_scene")
     if scene is not None and (not isinstance(scene, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]blend", scene)):
         raise ValueError("Invalid base scene filename")
+    if tasks["before_agent"].get("base_with_previous") and not scene:
+        raise ValueError("base_with_previous requires a base scene")
     delivery = tasks["after_agent"].get("require_delivery", False)
     if type(delivery) is not bool or (delivery and not tasks["after_agent"]["render_export"]):
         raise ValueError("Delivery checks require a render export")
@@ -120,6 +126,19 @@ def read_tasks(project, stage):
     if tasks["before_agent"]["render_previous"] or tasks["after_agent"]["render_export"]:
         return tasks
     return None
+
+
+def base_input(project, area, tasks, *, previous):
+    """Return a validated, read-only project input for builds and previews."""
+    before = tasks["before_agent"] if tasks else {}
+    base = before.get("base_scene")
+    if not base or (previous and not before.get("base_with_previous")):
+        return None
+    scene = area.parent / base
+    if (scene.parent.name != project.name or scene.resolve() != scene
+            or not scene.is_file() or not scene.stat().st_size):
+        raise ValueError("Missing or invalid project base scene")
+    return scene
 
 
 def previous_build(project, candidate, relative, before):
@@ -194,8 +213,9 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
                                  container, "python3", "-c", launch, str(int(self.blender_mcp_quadlet))],
                                 input=code.encode(), timeout=300)
         if result.returncode:
-            raise DeliveryError("Scene audit failed. Check the survey plate and template geometry."
-                                if delivery else "Unable to load the selected Blender scene.")
+            if not delivery:
+                raise DeliveryError("Unable to load the selected Blender scene.", phase="Load scene")
+            raise DeliveryError("Scene audit failed. Check the survey plate and template geometry.")
 
 
     def prepare_review(self, args, runtime, project, candidate, relative):
@@ -375,13 +395,8 @@ def prepare_render(args, runtime, owner, argv=None):
         if project != guide.parent.name:
             raise ValueError("Candidate and instruction projects differ")
         job.prepare_review(args, runtime, guide.parent, safe_id(candidate), relative)
-    base = tasks["before_agent"].get("base_scene")
-    if base and not job.previous:
-        # Project inputs are siblings of the isolated plot folders, outside /workspace.
-        scene = mounts["/data"].parent / base
-        if (scene.parent.name != guide.parent.name or scene.resolve() != scene
-                or not scene.is_file() or not scene.stat().st_size):
-            raise ValueError("Missing or invalid project base scene")
+    scene = base_input(guide.parent, mounts["/data"], tasks, previous=bool(job.previous))
+    if scene:
         args[-1:-1] = ["-v", f"{scene}:/instructions/base.blend:ro"]
     job.load_scene = tasks["before_agent"].get("load_scene", False)
     job.audit_scene = tasks["after_agent"].get("audit_scene", False)

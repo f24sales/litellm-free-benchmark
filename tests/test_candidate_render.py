@@ -237,6 +237,59 @@ def test_first_build_input_and_delivery(tmp_path):
     assert job.check_delivery() == scene.name
 
 
+def test_previous_build_can_use_separate_read_only_base(tmp_path):
+    import pytest
+    from app.candidate_render import DeliveryError
+
+    project = tmp_path / "project"
+    (project / "render").mkdir(parents=True)
+    (project / "render/render.py").touch()
+    install_tasks(project)
+    path = project / "tasks.json"
+    tasks = json.loads(path.read_text())
+    area = tmp_path / "areas/project/plot_09"
+    area.mkdir(parents=True)
+    base = area.parent / "terrain.blend"
+    run = project / "candidates/plot_09/runs/1"
+    files = run / "files/exports"
+    files.mkdir(parents=True)
+    (run / "run.json").write_text(json.dumps({
+        "project": "project", "candidate": "plot_09", "finished": "1"}))
+    (files / "old.blend").touch()
+    (files / "old_audit.json").touch()
+    args = ["-v", f"{tmp_path}:/workspace:rw", "-v", f"{area}:/data:ro",
+            "-v", f"{project}/infra.txt:/instructions/infra.txt:ro",
+            "-v", f"{project}/stage1.txt:/instructions/stage1.txt:ro", "image"]
+
+    def prepare():
+        path.write_text(json.dumps(tasks))
+        mounts = args.copy()
+        with tempfile.TemporaryDirectory(dir=tmp_path) as runtime:
+            job = prepare_render(mounts, Path(runtime), "project/plot_09")
+        return job, mounts
+
+    before = tasks["before_agent"]
+    before["base_with_previous"] = True
+    with pytest.raises(ValueError, match="requires a base scene"):
+        prepare()
+    before["base_scene"] = "terrain.blend"
+    before["base_with_previous"] = False
+    assert not any("/instructions/base.blend" in arg for arg in prepare()[1])
+    before["base_with_previous"] = True
+    with pytest.raises(ValueError, match="base scene"):
+        prepare()
+    base.write_bytes(b"BLENDER")
+    job, mounts = prepare()
+    assert f"{base}:/instructions/base.blend:ro" in mounts
+    assert f"{files}/old.blend:/instructions/previous.blend:ro" in mounts
+    with patch("app.candidate_render.subprocess.run") as run:
+        run.return_value.returncode = 1
+        with pytest.raises(DeliveryError) as error:
+            job.open_scene("podman", "test")
+        assert error.value.phase == "Load scene"
+        assert b"/instructions/previous.blend" in run.call_args.kwargs["input"]
+
+
 def test_delivery_stem_reserves_legacy_and_partial_passes():
     from app.candidate_render import next_delivery_stem
     assert next_delivery_stem('stage1.txt', '2026.12', [

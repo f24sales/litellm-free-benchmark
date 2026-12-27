@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from . import gallery, project_prompt, runner
+from .candidate_render import base_input, read_tasks
 from .candidate_runner import area_path, child, safe_id
 
 _plan_lock = threading.Lock()
@@ -125,6 +126,10 @@ def render(key, project, candidate, config, source, stamp):
             raise ValueError("Save changed while copying")
         inputs = {src: "/instructions/previous.blend", script / "render.py": "/instructions/render.py",
                   script / "render.json": "/instructions/render.json", area / "spec.json": "/data/spec.json"}
+        tasks = read_tasks(script.parent, candidate.get("stage", 0))
+        scene = base_input(script.parent, area, tasks, previous=True)
+        if scene:
+            inputs[scene] = "/instructions/base.blend"
         if audit.is_file() and not audit.is_symlink():
             snapshot = base / "previous_audit.json"
             shutil.copyfile(audit, snapshot, follow_symlinks=False)

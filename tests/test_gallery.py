@@ -210,3 +210,35 @@ def test_plan_visible_until_first_complete_blender_set(project):
     assert gallery_job.status("example", "a")["status"] == "newer"
     archive(project, 2, complete("first"))
     assert gallery.list_renderings()[0]["stage"] == "stage3.txt"
+
+
+def test_manual_preview_mounts_project_base_with_previous(project, monkeypatch):
+    from pathlib import Path
+
+    (project / "tasks.json").write_text(json.dumps({
+        "version": 1, "from_stage": 1,
+        "before_agent": {"render_previous": True, "base_scene": "terrain.blend", "base_with_previous": True},
+        "after_agent": {"render_export": True},
+    }))
+    script = project / "render"
+    script.mkdir()
+    (script / "render.py").touch()
+    (script / "render.json").touch()
+    area = runner.ROOT / "areas/example/plot_04"
+    area.mkdir(parents=True)
+    (area / "spec.json").touch()
+    terrain = area.parent / "terrain.blend"
+    terrain.write_bytes(b"BLENDER")
+    monkeypatch.setattr(gallery_job, "area_path", lambda *args: area)
+    source = runner.ROOT / "work/workspace_a/shots/test.blend"
+    source.write_bytes(b"BLENDER")
+
+    def render(argv, **kwargs):
+        assert f"{terrain}:/instructions/base.blend:ro" in argv
+        assert any(arg.endswith(":/instructions/previous.blend:ro") for arg in argv)
+        folder = next(arg.split(":")[0] for arg in argv if arg.endswith(":/run/benchmark-preview:rw"))
+        (Path(folder) / "west.png").write_bytes(PNG)
+
+    monkeypatch.setattr(gallery_job.subprocess, "run", render)
+    gallery_job.render(("example", "a"), {"image": "test"}, {"stage": 5},
+                       {"views": ["west"]}, source, source.stat().st_mtime_ns)

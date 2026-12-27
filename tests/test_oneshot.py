@@ -119,20 +119,23 @@ def test_missing_unit_is_a_failure_not_a_retry(job, monkeypatch):
     assert not handle.path.with_suffix(".plan").exists()
 
 
-def test_incomplete_delivery_stops_before_collection(job, monkeypatch):
+@pytest.mark.parametrize("phase, message", [
+    ("Check delivery", "Missing delivery. Export skipped."),
+    ("Load scene", "Unable to load the selected Blender scene."),
+])
+def test_scene_errors_stop_before_collection(job, monkeypatch, phase, message):
     launch, _, _ = job
     handle = launch()
-    message = "Missing delivery. Export skipped."
     monkeypatch.setattr(oneshot.results, "private_repo", lambda project: runner.DATA / "repo")
     monkeypatch.setattr(oneshot.candidate_job, "execute",
-                        Mock(side_effect=oneshot.candidate_job.DeliveryError(message)))
+                        Mock(side_effect=oneshot.candidate_job.DeliveryError(message, phase=phase)))
     snapshot, push = Mock(), Mock()
     monkeypatch.setattr(oneshot.results, "snapshot", snapshot)
     monkeypatch.setattr(oneshot.results, "publish_snapshot", push)
     assert oneshot.run(handle.path) == 1
     oneshot.finalize(handle.path)
     assert handle.poll() == 1
-    assert handle.state["phase"] == "Check delivery"
+    assert handle.state["phase"] == phase
     assert handle.state["detail"] == message
     assert handle.state["exit_code"] == 1
     snapshot.assert_not_called()
