@@ -48,8 +48,21 @@ def select_stage(workspace, candidate):
 def stage_files(project):
     if not project.get("stages_dir"):
         return {}
-    root = Path(project["roots"]["workspace"])
-    folder = child(root, root / project["stages_dir"])
+    # The standard workspace bind mirrors the private checkout. Use its
+    # source directly so listing projects never waits for a network workspace.
+    roots = project["roots"]
+    name = project.get("name")
+    folder = None
+    if name and roots.get("git") and project["stages_dir"] in ("stages", f"custom/{name}/stages"):
+        private = Path(roots["git"]) / "projects" / safe_id(name)
+        source = private / "stages"
+        if private.is_symlink() or source.is_symlink():
+            raise HTTPException(409, "Private stage directories cannot be symbolic links")
+        if source.is_dir():
+            folder = source
+    if folder is None:
+        root = Path(roots["workspace"])
+        folder = child(root, root / project["stages_dir"])
     return {int(path.stem[5:]): path for path in folder.glob("stage*.txt")
             if re.fullmatch(r"stage(?:0|[1-9][0-9]*)", path.stem)
             and not path.is_symlink() and path.is_file()}
