@@ -174,6 +174,8 @@ function plan() {
     : "Choose consecutive stages within " + ranges.map(r => r.first+"–"+r.last).join(" or ") + ".";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   const running = state.status === "running";
+  const noSelection = !running && n === 0;
+  if (noSelection) el("plan").textContent = "Select at least one candidate to start.";
   el("mode-help").hidden = !running;
   const finishing = running && state.total != null && state.total <= (state.position || 0);
   el("mode-help").textContent = finishing
@@ -183,13 +185,13 @@ function plan() {
   el("finish-active").disabled = finishing || savingMode || !synced || !!state.cancelling;
   el("plan").hidden = running;
   el("turns-control").hidden = sequence || selectedMode !== "loop";
-  el("rounds").disabled = sequence || selectedMode !== "loop" || savingMode;
+  el("rounds").disabled = noSelection || sequence || selectedMode !== "loop" || savingMode;
   el("wheel").hidden = !running && !submitting;
   el("start-label").textContent = submitting ? "Starting…" : running ? "Running…" : "Start";
   el("cancel-loop").hidden = !running;
   for (const radio of document.querySelectorAll(".run-modes input")) {
-    radio.checked = radio.value === selectedMode;
-    radio.disabled = !!span || !synced || submitting || savingMode || (running && (!state.mode || !!state.cancelling));
+    radio.checked = !noSelection && radio.value === selectedMode;
+    radio.disabled = noSelection || !!span || !synced || submitting || savingMode || (running && (!state.mode || !!state.cancelling));
   }
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
@@ -352,6 +354,8 @@ function agentName(job) {
 async function openStagePlan(project, candidate) {
   const rows = el("stage-plan-rows"), save = el("save-plan"), error = el("stage-plan-error");
   rows.replaceChildren();
+  el("stage-next").disabled = true;
+  el("selected-stage").textContent = "";
   planDialog.dataset.project = project.name;
   planDialog.dataset.candidate = candidate.name;
   planDialog.dataset.next = String(candidate.stage);
@@ -400,7 +404,17 @@ async function openStagePlan(project, candidate) {
       const actual = document.createElement("span"), next = document.createElement("span");
       actual.className = "actual-label"; actual.textContent = "Actual run:"; actual.hidden = true;
       next.className = "next-label"; next.textContent = "Next run:"; next.hidden = true;
-      legend.append(actual, next, "Stage " + stage);
+      const start = document.createElement("input"), label = document.createElement("label");
+      start.type = "radio";
+      start.name = "starting_stage";
+      start.value = String(stage);
+      start.setAttribute("aria-label", "Start at Stage " + stage);
+      start.onchange = () => selectStart(stage);
+      label.append(start, "Stage " + stage);
+      legend.append(actual, next, label);
+      field.onclick = event => {
+        if (!event.target.closest("button, label, input, select")) selectStart(stage);
+      };
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "remove-stage"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove Stage " + stage);
@@ -410,8 +424,7 @@ async function openStagePlan(project, candidate) {
         stages.splice(pos, 1);
         controls.splice(pos, 1);
         field.remove();
-        if (pos <= index) index = Math.max(0, index - 1);
-        stepper();
+        if (stage === starting) selectStart(stages[Math.max(0, pos - 1)]);
         el("stage-next").focus();
       };
       legend.append(remove);
@@ -502,26 +515,27 @@ async function openStagePlan(project, candidate) {
       controls.splice(pos, 0, control);
     }
     for (const stage of stages) addStage(stage);
-    let index = stages.indexOf(candidate.stage);
-    const prev = el("stage-prev"), next = el("stage-next");
-    function stepper() {
-      planDialog.dataset.next = String(stages[index]);
+    let starting = candidate.stage;
+    function selectStart(stage) {
+      starting = stage;
+      planDialog.dataset.next = String(stage);
+      rows.querySelector('input[value="' + stage + '"]').checked = true;
+      el("selected-stage").textContent = "Starting: Stage " + stage +
+        (project.stages.includes(stage) ? "" : " · needs stage" + stage + ".txt");
       markStageRuns(state);
-      el("selected-stage").textContent = "Starting stage " + stages[index] + (project.stages.includes(stages[index]) ? "" : " · needs stage" + stages[index] + ".txt");
-      prev.disabled = index <= 0;
-      next.disabled = false;
     }
-    prev.onclick = () => { index--; stepper(); };
-    next.onclick = () => {
-      if (stages[index+1] !== stages[index]+1) {
-        const stage = stages[index] + 1;
-        stages.splice(index+1, 0, stage);
-        addStage(stage, controls[index]);
-      }
-      index++;
-      stepper();
+    const add = el("stage-next");
+    add.disabled = false;
+    add.onclick = () => {
+      // Fill gaps left by removed stages before extending the plan.
+      let stage = 0;
+      while (stages[stage] === stage) stage++;
+      stages.splice(stage, 0, stage);
+      addStage(stage, controls[stage - 1]);
+      markStageRuns(state);
+      rows.children[stage].scrollIntoView({block:"nearest"});
     };
-    stepper();
+    selectStart(starting);
     save.disabled = false;
     if (state.status === "running" || isDirect(project.name, candidate.name)) error.textContent = "Changes apply when this candidate next starts.";
     const form = el("stage-plan-form");
@@ -529,14 +543,14 @@ async function openStagePlan(project, candidate) {
     form.noValidate = true;
     form.onsubmit = async event => {
       event.preventDefault();
-      const changes = controls.filter(c => (c.stage === stages[index] && assignedModel(candidate, c.stage)) ||
+      const changes = controls.filter(c => (c.stage === starting && assignedModel(candidate, c.stage)) ||
         JSON.stringify(choice(c)) !== c.initial);
       if (changes.some(c => !c.platform.reportValidity() || !c.access.reportValidity() || !c.model.reportValidity())) return;
       save.disabled = true;
       const settings = Object.fromEntries(changes.map(c => [c.stage, choice(c)]));
       try {
         const removed = [...original].filter(n => !stages.includes(n));
-        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {...locationChoice(), stages:settings, starting_stage:stages[index], ...(removed.length ? {removed_stages:removed} : {})});
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {...locationChoice(), stages:settings, starting_stage:starting, ...(removed.length ? {removed_stages:removed} : {})});
         await loadProjects();
         planDialog.close();
       } catch (e) { error.textContent = e.message; save.disabled = false; }

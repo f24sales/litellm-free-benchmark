@@ -40,6 +40,7 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 
 .run-modes { display:flex; flex-wrap:wrap; gap:.3rem; }
 .run-modes label { background:var(--base); border:1px solid var(--line); border-radius:7px; padding:.4rem .65rem; cursor:pointer; }
+.run-modes label:has(:disabled) { opacity:.55; cursor:default; }
 .run-modes input { accent-color:#1262b2; margin:0; }
 .run-modes label:has(:checked) { background:#99caff; color:#10243b; border-color:#99caff; }
 #start { display:inline-flex; align-items:center; gap:.5rem; }
@@ -153,3 +154,13 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 #candidate-enabled[aria-checked=true]::before { background: var(--accent); }
 #candidate-enabled[aria-checked=true]::after { left: 29px; }
 #candidate-enabled:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+#stage-plan-rows fieldset { cursor:pointer; padding:.75rem; border-radius:8px; }
+#stage-plan-rows legend label { display:inline-flex; align-items:center; gap:.45rem; cursor:pointer; min-height:2.5rem; }
+#stage-plan-rows legend input { width:1.1rem; height:1.1rem; margin:0; accent-color:var(--accent); }
+#stage-plan-rows .next-run { background:var(--base); }
+.stage-actions #selected-stage { font-weight:600; color:var(--accent); }
+.stage-actions #save-plan { margin-left:auto; }
+@media(max-width:600px) {
+  .stage-actions #save-plan { width:100%; }
+}

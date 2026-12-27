@@ -71,8 +71,9 @@ host workspace root and set an initial numeric `stage` on each candidate.
 The private stage directory supplies the prompt. The API lists available prompts under project `stages`.
 A new candidate starts at stage 0 by default. Candidate `planned_stages` lists
 stage 0, the selected stage and explicitly saved per-stage settings, excluding
-removed stages. Adding a prompt never extends a candidate plan. Use **+** and
-**Save stages** or PUT `/api/projects/{name}/candidates/{cand}/stage-plan`
+removed stages. Adding a prompt never extends a candidate plan. Use **+ Add stage** to fill the first gap or append a stage.
+The starting stage stays selected until you select another stage or remove it.
+Select a stage by its title, then choose **Save stages**. API clients can use PUT `/api/projects/{name}/candidates/{cand}/stage-plan`
 with `{"stages":{"1":{"platform":"pi","model":"solar"}}}` to add a stage.
 Only consecutive planned stages with prompts and models can run as a sequence.
 The stage plan is saved in the candidate entry in `project.json`. Legacy
