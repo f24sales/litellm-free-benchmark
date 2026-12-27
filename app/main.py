@@ -110,6 +110,7 @@ def cancel(body: CancelIn):
 
 @api.put("/api/projects/{name}/candidates/{cand}/stage", tags=["Projects"])
 def set_stage(name: str, cand: str, body: StageIn):
+    """Select a planned stage. Use stage-plan to add new stages."""
     return call("settings", name=name, cand=cand, stage=body.stage)
 
 
@@ -172,6 +173,7 @@ def projects():
 def set_stage_plan(name: str, cand: str, body: StagePlan):
     """Set map_id and plot together to change an unused candidate's location.
     Each map and plot pair is exclusive across projects. Conflicts return HTTP 409.
+    Add stages explicitly by number in stages. Project prompt files do not create rows.
     Replace submitted stage rows only. Use removed_stages for explicit deletions.
 
     Set blender_mcp=true with platform pi or hermes to use the scene in the

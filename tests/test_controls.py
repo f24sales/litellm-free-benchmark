@@ -17,7 +17,7 @@ class Controls(unittest.TestCase):
             for i in (1, 3):
                 (root / f'stages/stage{i}.txt').write_text('test')
             project = dict(name='demo', stages_dir='stages', roots=dict(workspace=tmp),
-                           candidates=[dict(name='a', stage=1, session_volume='demo_a')])
+                           candidates=[dict(name='a', stage=1, stage_platform={'3':'pi'}, session_volume='demo_a')])
             (root / 'demo.json').write_text(json.dumps(project))
             with patch.object(runner, 'ROOT', root), patch.object(runner, 'PROJECTS', root):
                 with self.assertRaises(HTTPException):

@@ -206,7 +206,8 @@ def test_infinite_stops_when_every_candidate_fails(tmp_path):
 @pytest.mark.parametrize("limit", [1, 2])
 def test_failure_withdraws_only_that_plot_and_advances_each_survivor(tmp_path, limit):
     project = dict(name="demo", roots={"workspace": str(tmp_path)}, stages_dir="stages",
-                   candidates=[dict(name=name, model=name, stage=4, workspace=str(tmp_path / name))
+                   candidates=[dict(name=name, model=name, stage=4, stage_platform={str(i): "pi" for i in range(1, 4)},
+                                    workspace=str(tmp_path / name))
                                for name in ("broken", "one", "two")])
     prompts = {n: tmp_path / f"stage{n}.txt" for n in range(1, 4)}
     for path in prompts.values():

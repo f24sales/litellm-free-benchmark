@@ -66,7 +66,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=(), m
         removed = set(removed_stages)
         excluded = set(current.get("excluded_stages", []))
         available = set(runner.stage_files(project))
-        existing = (available | set(map(int, current.get("stage_platform", {})))) - excluded
+        existing = runner.planned_stages(current)
         active = runner._running.get(cand)
         floor = 1
         if active and active.get("project") == name and active["proc"].poll() is None:

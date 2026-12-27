@@ -134,3 +134,32 @@ def test_stage_clients_api_and_launch_plan(tmp_path, project, monkeypatch):
     plan = candidate_runner.prepare(tmp_path, updated, updated["candidates"][-1])
     assert "BLENDER_MCP_ENABLED=1" not in plan[3]
     assert blender_clients.PI_EXTENSION not in plan[4]
+
+
+def test_prompts_do_not_create_candidate_stages(tmp_path, project, monkeypatch):
+    from app import broker, loops, runner
+
+    folder = tmp_path / "projects/example"
+    folder.mkdir(parents=True)
+    source = folder / "project.json"
+    source.write_text(json.dumps(project))
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "PROJECTS", folder.parent)
+    (tmp_path / "data/areas/example/plot_05").mkdir(parents=True)
+    item = plot_setup.NewPlot(name="plot_05", profile="plot_02", model="solar")
+    plot_setup.create(tmp_path, source, project, item)
+    current = runner.public_project(runner.load_project("example"))
+    assert current["stages"] == [0, 1]
+    assert current["candidates"][-1]["planned_stages"] == [0]
+    with pytest.raises(HTTPException, match="stage plan"):
+        runner.configure_candidate("example", "plot_05", 1)
+    with pytest.raises(HTTPException, match="starting stage"):
+        broker.set_stage_plan("example", "plot_05", {}, starting_stage=1)
+    with pytest.raises(HTTPException, match="Add stage 1"):
+        loops.start(1, ["example"], candidates={"example": ["plot_05"]}, stage_range={"first": 0, "last": 1})
+    updated = broker.set_stage_plan("example", "plot_05", {1: {"model": "solar"}}, starting_stage=1)
+    assert updated["candidates"][-1]["planned_stages"] == [0, 1]
+    (tmp_path / "stages/stage2.txt").write_text("Build")
+    reloaded = runner.public_project(runner.load_project("example"))
+    assert reloaded["stages"] == [0, 1, 2]
+    assert reloaded["candidates"][-1]["planned_stages"] == [0, 1]

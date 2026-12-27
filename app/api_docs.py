@@ -80,6 +80,7 @@ class Candidate(Message):
     default_access: str = "litellm_api"
     model: str
     stage: int
+    planned_stages: list[int] = Field(description="Stage 0 and saved candidate stages, independent of available project prompts.")
     data_available: bool
     stage_blender_mcp: dict[str, bool] = {}
     stage_platform: dict[str, str] = {}

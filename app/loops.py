@@ -207,9 +207,12 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
                         require_model(candidate)
                     if stage_range:
                         files = runner.stage_files(project)
+                        planned = runner.planned_stages(candidate)
                         for level in range(first, last + 1):
+                            if level not in planned:
+                                raise HTTPException(409, f"Add stage {level} to the plan for {name}/{candidate['name']} first")
                             require_model(candidate, level)
-                            if (level in candidate.get("excluded_stages", []) or level not in files
+                            if (level not in files
                                     or not files[level].read_text().strip()):
                                 raise HTTPException(409, f"{name}/{candidate['name']} needs an enabled stage{level}.txt")
                     elif project.get("stages_dir"):
@@ -493,7 +496,7 @@ def _execute(state, candidates, position=0, recovered=None):
                 project = copy.deepcopy(project)
                 candidate = next(c for c in project["candidates"] if c["name"] == cand)
                 level = span["first"] + job["round"] - 1
-                if level > span["last"] or level in candidate.get("excluded_stages", []):
+                if level > span["last"] or level not in runner.planned_stages(candidate):
                     raise HTTPException(409, "Scheduled stage is no longer available")
                 candidate["stage"] = level
             if oneshot.enabled(project):

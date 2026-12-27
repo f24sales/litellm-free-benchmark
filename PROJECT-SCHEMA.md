@@ -68,9 +68,15 @@ its code, once the current loop finishes.
 
 For operator-controlled stages, set project `stages_dir` relative to the
 host workspace root and set an initial numeric `stage` on each candidate.
-The private stage directory supplies the prompt. The API lists stage files
-in numeric order. The stage controls save per-host selections in the
-candidate entry of `custom/<project>/local.json`. Future stage copies in
+The private stage directory supplies the prompt. The API lists available prompts under project `stages`.
+A new candidate starts at stage 0 by default. Candidate `planned_stages` lists
+stage 0, the selected stage and explicitly saved per-stage settings, excluding
+removed stages. Adding a prompt never extends a candidate plan. Use **+** and
+**Save stages** or PUT `/api/projects/{name}/candidates/{cand}/stage-plan`
+with `{"stages":{"1":{"platform":"pi","model":"solar"}}}` to add a stage.
+Only consecutive planned stages with prompts and models can run as a sequence.
+The stage plan is saved in the candidate entry in `project.json`. Legacy
+projects may save the selected stage in `custom/<project>/local.json`. Future stage copies in
 the mounted workspace are masked for that run. Lowering a stage changes
 file access; reset the Pi session if earlier conversation context must be
 cleared as well. Reset removes the candidate's saved session files and

@@ -203,6 +203,16 @@ def record_exit(code, event, started_at):
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
 
+def planned_stages(candidate):
+    """Prompt files are templates. Only stage zero and saved candidate choices form a plan."""
+    stages = {0}
+    if isinstance(candidate.get("stage"), int):
+        stages.add(candidate["stage"])
+    for field in ("stage_platform", "stage_model", "stage_thinking", "stage_access", "stage_blender_mcp"):
+        stages.update(int(key) for key in candidate.get(field, {}) if str(key).isdigit())
+    return stages.difference(candidate.get("excluded_stages", []))
+
+
 def public_project(project, taken=None):
     if taken is None and project.get("maps"):
         taken = map_catalog.claims(configured_projects())
@@ -210,7 +220,8 @@ def public_project(project, taken=None):
     return {"name": project["name"], "display_name": project.get("display_name", project["name"]),
             "maps": maps, "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"planned_stages": sorted(planned_stages(candidate)),
+         "data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
@@ -247,6 +258,8 @@ def add_candidate(name: str, cand: CandidateIn):
     # An API client may select only an already provisioned candidate profile.
     previous = next((item for item in proj["candidates"] if item["name"] == cand.name), {})
     values = cand.model_dump(exclude_none=True)
+    if proj.get("stages_dir") and not previous:
+        values["stage"] = 0
     proposed = {**previous, **values}
     validate_assignment(proj, proposed, previous)
     prepare(ROOT, proj, proposed)
@@ -279,8 +292,8 @@ def configure_candidate(name, cand, stage=None, reset=False):
             for session in sessions.glob("*.jsonl"):
                 session.unlink()
         else:
-            if type(stage) is not int or stage in candidate.get("excluded_stages", []) or (stage not in stage_files(project) and str(stage) not in candidate.get("stage_platform", {})):
-                raise HTTPException(400, "Select an available stage")
+            if type(stage) is not int or stage not in planned_stages(candidate):
+                raise HTTPException(400, "Add this stage to the stage plan first")
             if "starting_stage" in candidate:
                 source = PROJECTS / name / "project.json"
                 data = json.loads(source.read_bytes())

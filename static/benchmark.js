@@ -126,7 +126,7 @@ function sharedSequences(selected) {
     const names = selected[project.name];
     const plots = project.candidates.filter(c => names.includes(c.name));
     const available = (project.stages || []).filter(stage => stage >= 0 && stage <= 99 &&
-      plots.every(c => !c.excluded_stages?.includes(stage) && assignedModel(c, stage)));
+      plots.every(c => c.planned_stages.includes(stage) && assignedModel(c, stage)));
     common = common ? common.filter(stage => available.includes(stage)) : available;
   }
   const ranges = [];
@@ -301,7 +301,7 @@ async function addPlot(project) {
   el("plot-title").textContent = "Add candidate";
   el("plot-project").textContent = project.display_name || project.name;
   el("plot-error").textContent = "";
-  fillSelect(form.elements.stage, project.stages.map(String), "0");
+  fillSelect(form.elements.stage, ["0"], "0");
   dialogProfiles = [];
   showAgents();
   el("create-plot").disabled = true;
@@ -335,7 +335,7 @@ async function addPlot(project) {
     const templates = options.profiles.filter(p => p.template);
     dialogProfiles = templates.length ? templates : options.profiles;
     showAgents();
-    if (!dialogProfiles.length || !project.stages.length) throw Error("This project needs an installed profile and a stage.");
+    if (!dialogProfiles.length || !project.stages.includes(0)) throw Error("This project needs an installed profile and a stage 0 prompt.");
     el("create-plot").disabled = false;
   } catch (error) { if(version === dialogVersion) el("plot-error").textContent = error.message; }
 }
@@ -384,10 +384,6 @@ function agentName(job) {
   return ({pi:"Pi", vibe:"Vibe", hermes:"Hermes"})[job.platform] ||
     (job.phase === "Running Vibe" ? "Vibe" : job.phase === "Running Hermes" ? "Hermes" : "Pi");
 }
-function candidateStages(project, candidate) {
-  const available = [...project.stages, candidate.stage, ...Object.keys(candidate.stage_platform || {}).map(Number)];
-  return [...new Set(available)].filter(n => !candidate.excluded_stages?.includes(n)).sort((a,b) => a-b);
-}
 async function openStagePlan(project, candidate) {
   const rows = el("stage-plan-rows"), save = el("save-plan"), error = el("stage-plan-error");
   rows.replaceChildren();
@@ -407,7 +403,7 @@ async function openStagePlan(project, candidate) {
     const profile = profiles.find(p => !p.template && p.name === candidate.name);
     if (!profile) throw Error("Pi profile unavailable");
     const controls = [];
-    const stages = candidateStages(project, candidate);
+    const stages = [...candidate.planned_stages];
     const original = new Set(stages);
     function choice(c) {
       const [platform, mode] = c.platform.value.split(":");
@@ -566,7 +562,7 @@ function stageSelect(project,candidate) {
   const select = document.createElement("select");
   select.className = "stage-select";
   select.setAttribute("aria-label", candidate.name + " stage");
-  for (const stage of candidateStages(project, candidate))
+  for (const stage of candidate.planned_stages)
     select.add(new Option("Stage "+stage+(project.stages?.includes(stage) ? "" : " · prompt pending"),stage));
   select.value = String(candidate.stage);
   select.disabled = !synced;

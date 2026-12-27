@@ -43,7 +43,7 @@ class NewPlot(BaseModel):
     profile: str = Field(description="Runner template name or installed Pi access ID from plot-options.")
     access: str | None = Field(default=None, description="Access ID under profiles[].access[platform]. Omit for a unique model match.")
     model: str
-    stage: int
+    stage: int = Field(default=0, ge=0, description="Initial stage. Defaults to stage 0. No later prompts are added automatically.")
     thinking: Effort | None = None
     stage_zero: Effort | None = None
 
