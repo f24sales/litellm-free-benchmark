@@ -194,7 +194,8 @@ map ID. The plot directory is the read-only input at `/data`. Store the clean
 scene at the map root when the project's tasks request a base scene.
 
 In project.json, set `display_name` and an ordered `maps` array of allowed map
-IDs. Each candidate has its own `name`, `map_id` and `plot`. Use a unique
+IDs. Set `"maps": ["*"]` to discover all prepared maps and their free plots
+on each request, including future additions. Each candidate has its own `name`, `map_id` and `plot`. Use a unique
 candidate name within a project. A plot belongs to at most one candidate
 across projects on that map. Different maps may reuse a plot ID.
 

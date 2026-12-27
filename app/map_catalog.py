@@ -12,8 +12,22 @@ def identifier(value):
     return value
 
 
+def enabled_maps(project):
+    configured = project.get("maps", [])
+    if configured != ["*"]:
+        return configured
+    root = Path(project["roots"]["git"]).resolve() / "maps"
+    if root.is_symlink() or not root.is_dir():
+        raise HTTPException(409, "Invalid map catalog")
+    return [entry.name for entry in sorted(root.iterdir())
+            if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", entry.name)
+            and not entry.is_symlink() and (entry / "map.json").is_file()
+            and not (entry / "map.json").is_symlink()
+            and (entry / "plots").is_dir() and not (entry / "plots").is_symlink()]
+
+
 def location(project, candidate):
-    maps = project.get("maps", [])
+    maps = enabled_maps(project)
     key = candidate.get("map_id")
     if not key and len(maps) == 1:
         key = maps[0]
@@ -49,7 +63,7 @@ def claims(projects):
 
 def choices(project, taken):
     result = []
-    for key in project.get("maps", []):
+    for key in enabled_maps(project):
         base = folder(project, key)
         meta = base / "map.json"
         if not meta.is_file() or meta.is_symlink() or (base / "plots").is_symlink():

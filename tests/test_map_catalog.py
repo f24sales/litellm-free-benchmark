@@ -131,3 +131,20 @@ def test_empty_project_first_candidate_api(maps, monkeypatch):
     assert candidate["stage_thinking"] == {"0": "medium"}
     assert "plot_03" not in control_mcp.invoke("plot_options", {"name":"second"})["maps"][0]["plots"]
     assert client.post("/api/projects/second/plots", json=dict(body, profile="seed")).status_code == 409
+
+
+def test_all_maps_is_project_specific_and_dynamic(maps):
+    path = runner.PROJECTS / "first/project.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), maps=["*"])))
+    assert len(broker.plot_options("first")["maps"]) == 2
+    new = maps / "maps/Delta"
+    (new / "plots/plot_01").mkdir(parents=True)
+    (new / "map.json").write_text('{"name": "The Delta"}')
+    (new / "plots/plot_01/spec.json").write_text("{}")
+    (maps / "maps/Linked").symlink_to(new, target_is_directory=True)
+    available = {m["id"]: m["plots"] for m in broker.plot_options("first")["maps"]}
+    assert available == {"Island": ["plot_03"], "Coast": ["plot_01", "plot_02", "plot_03"], "Delta": ["plot_01"]}
+    assert [m["id"] for m in broker.plot_options("second")["maps"]] == ["Island", "Coast"]
+    broker.set_stage_plan("first", "seed", {}, map_id="Delta", plot="plot_01")
+    assert json.loads(path.read_text())["maps"] == ["*"]
+    assert runner.load_project("first")["candidates"][0]["map_id"] == "Delta"

@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import audit, blender_clients, loops, runner, plot_setup, project_prompt, gallery, gallery_job
+from . import map_catalog, audit, blender_clients, loops, runner, plot_setup, project_prompt, gallery, gallery_job
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -42,8 +42,9 @@ def create_plot(name, candidate):
         if not source.is_file():
             raise HTTPException(409, "Project directory required")
         item = plot_setup.NewPlot(**candidate)
-        if project.get("maps") and not item.map_id and len(project["maps"]) == 1:
-            item.map_id = project["maps"][0]
+        maps = map_catalog.enabled_maps(project)
+        if not item.map_id and len(maps) == 1:
+            item.map_id = maps[0]
         runner.validate_assignment(project, dict(name=item.name, map_id=item.map_id, plot=item.plot or item.name))
         plot_setup.create(runner.ROOT, source, project, item)
         return runner.public_project(runner.load_project(name))
