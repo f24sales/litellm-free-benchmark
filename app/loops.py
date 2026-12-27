@@ -165,6 +165,12 @@ def set_mode(state, mode, runs):
         state["total"] = runs * state["queue_size"]
 
 
+def require_model(candidate, stage=None):
+    level = candidate.get("stage", 0) if stage is None else stage
+    if candidate.get("model") == "" and not candidate.get("stage_model", {}).get(str(level)):
+        raise HTTPException(409, f"{candidate['name']} needs a model for stage {level}")
+
+
 def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop", stage_range=None):
     if stage_range is not None:
         first, last = stage_range.get("first"), stage_range.get("last")
@@ -197,9 +203,12 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
                 wanted = set(selection)
             for candidate in project["candidates"]:
                 if candidate["name"] in wanted:
+                    if not stage_range:
+                        require_model(candidate)
                     if stage_range:
                         files = runner.stage_files(project)
                         for level in range(first, last + 1):
+                            require_model(candidate, level)
                             if (level in candidate.get("excluded_stages", []) or level not in files
                                     or not files[level].read_text().strip()):
                                 raise HTTPException(409, f"{name}/{candidate['name']} needs an enabled stage{level}.txt")
@@ -313,6 +322,7 @@ def edit_waiting(state, waiting, maximum, preview, expected):
         candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
         if candidate is None:
             raise HTTPException(409, "Candidate selection has changed")
+        require_model(candidate)
         if project.get("stages_dir"):
             prompt = runner.stage_files(project).get(candidate.get("stage"))
             if not prompt or not prompt.read_text().strip():
@@ -359,6 +369,7 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, 
                 candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
                 if (name, cand) in known or candidate is None:
                     raise HTTPException(409, "Candidate selection has changed")
+                require_model(candidate)
                 known.add((name, cand))
             enroll(state, list(additions))
         jobs = upcoming(state, maximum) if running and (maximum > current or additions) and not _cancel_loop and not state.get("failure") else []

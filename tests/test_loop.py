@@ -22,6 +22,21 @@ class LoopTests(unittest.TestCase):
             queue = thread.call_args.kwargs["args"][1]
             self.assertEqual(queue, [("plots", "plot_02")])
 
+    def test_unassigned_stage_cannot_queue(self):
+        candidate = {"name": "plot_07", "stage": 0, "model": ""}
+        project = {"candidates": [candidate]}
+        with patch.object(loops.runner, "load_project", return_value=project), \
+             patch.object(loops, "_save"), patch.object(loops, "_active", False), \
+             patch.object(loops.threading, "Thread") as thread:
+            with self.assertRaises(HTTPException) as error:
+                loops.start(1, ["project"])
+            self.assertEqual(error.exception.status_code, 409)
+            thread.assert_not_called()
+            candidate["stage_model"] = {"0": "solar"}
+            self.assertEqual(loops.start(1, ["project"])["total"], 1)
+            with self.assertRaises(HTTPException):
+                loops.require_model(candidate, 1)
+
     def test_cancel_candidate(self):
         self.exercise(143, 'candidate')
 

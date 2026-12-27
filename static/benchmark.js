@@ -36,9 +36,13 @@ function remember() {
 function isDirect(project, candidate, loop = state) {
   return loop.direct_runs?.some(job => job.candidate === candidate && (!job.project || job.project === project));
 }
+function assignedModel(candidate, stage = candidate.stage) {
+  return candidate.stage_model?.[stage] || candidate.model;
+}
 function selection() {
-  const entries = projects.map(p => [p.name, p.candidates.map(c => c.name)
-    .filter(c => !excluded.has(plotKey(p.name, c)) && !isDirect(p.name,c.name))]);
+  const entries = projects.map(p => [p.name, p.candidates
+    .filter(c => assignedModel(c) && !excluded.has(plotKey(p.name, c.name)) && !isDirect(p.name,c.name))
+    .map(c => c.name)]);
   return Object.fromEntries(entries.filter(([, names]) => names.length));
 }
 async function request(path, method = "GET", data) {
@@ -374,7 +378,9 @@ async function openStagePlan(project, candidate) {
         if (!client?.required) modes.push([agent, label + " · Direct"]);
         if (client && stage >= client.from_stage) modes.push([agent + ":mcp", label + " · Blender MCP"]);
       }
-      const initial = (candidate.stage_platform?.[stage] || "pi") + (candidate.stage_blender_mcp?.[stage] ? ":mcp" : "");
+      const unassigned = !assignedModel(candidate, stage);
+      if (unassigned) modes.unshift(["", "Select agent"]);
+      const initial = (candidate.stage_platform?.[stage] || (unassigned ? "" : "pi")) + (candidate.stage_blender_mcp?.[stage] ? ":mcp" : "");
       const platform = select("Agent / connection", modes, previous?.platform.value || initial);
       const agent = () => platform.value.split(":")[0];
       const hint = document.createElement("small");
@@ -382,9 +388,9 @@ async function openStagePlan(project, candidate) {
       function updateClient() {
         const mcp = platform.value.endsWith(":mcp");
         const image = profile.images[agent()]?.split("/").pop();
-        const valid = modes.some(([value]) => value === platform.value);
+        const valid = platform.value && modes.some(([value]) => value === platform.value);
         platform.setCustomValidity(valid ? "" : "Select an installed agent for this stage.");
-        hint.textContent = !valid ? "Client unavailable" : [
+        hint.textContent = !platform.value ? "" : !valid ? "Client unavailable" : [
           image, mcp ? (agent() === "hermes" ? "Isolated Hermes client · shared scene" : "Pi tools · shared scene") : ""
         ].filter(Boolean).join(" · ");
         hint.classList.toggle("using-mcp", mcp);
@@ -394,6 +400,8 @@ async function openStagePlan(project, candidate) {
       function refreshAccess(previous) {
         const ids = Object.keys(profile.access[agent()] || {});
         access.replaceChildren(...ids.map(id => new Option(profile.access[agent()]?.[id].label, id)));
+        if (unassigned && ids.length > 1) access.prepend(new Option("Select access", "", true, true));
+        access.required = ids.length > 1;
         access.parentElement.hidden = ids.length < 2;
         field.classList.toggle("multiple-access", ids.length > 1);
         if (ids.includes(previous)) access.value = previous;
@@ -404,10 +412,13 @@ async function openStagePlan(project, candidate) {
         const ids = profile.access[agent()]?.[access.value]?.models || [];
         model.replaceChildren();
         const inherits = ids.includes(candidate.model);
+        if (!candidate.model) model.add(new Option("Select model", ""));
+        model.required = !candidate.model;
+        model.disabled = !access.value;
         if (inherits) model.add(new Option("Use default · " + candidate.model, ""));
         for (const id of ids) model.add(new Option(id, id));
         if (previous && ids.includes(previous)) model.value = previous;
-        if (!ids.length || (initial && previous && !ids.includes(previous))) {
+        if (access.value && (!ids.length || (initial && previous && !ids.includes(previous)))) {
           const unavailable = new Option(previous ? previous + " (unavailable)" : "No models available", "");
           unavailable.disabled = true;
           model.add(unavailable);
@@ -464,8 +475,9 @@ async function openStagePlan(project, candidate) {
     form.noValidate = true;
     form.onsubmit = async event => {
       event.preventDefault();
-      const changes = controls.filter(c => c.stage === stages[index] || JSON.stringify(choice(c)) !== c.initial);
-      if (changes.some(c => !c.platform.reportValidity() || !c.model.reportValidity())) return;
+      const changes = controls.filter(c => (c.stage === stages[index] && assignedModel(candidate, c.stage)) ||
+        JSON.stringify(choice(c)) !== c.initial);
+      if (changes.some(c => !c.platform.reportValidity() || !c.access.reportValidity() || !c.model.reportValidity())) return;
       save.disabled = true;
       const settings = Object.fromEntries(changes.map(c => [c.stage, choice(c)]));
       try {
@@ -534,8 +546,9 @@ function syncLoopSelection(loop) {
       }
     }
     const direct = isDirect(input.dataset.project, input.value, loop);
-    input.checked = direct || (running ? enrolled.has(key) || waiting.has(key) : !excluded.has(key));
-    input.disabled = direct || (running && enrolled.has(key));
+    const unassigned = input.dataset.unassigned === "true";
+    input.checked = direct || (running && enrolled.has(key)) || (!unassigned && (running ? waiting.has(key) : !excluded.has(key)));
+    input.disabled = direct || unassigned || (running && enrolled.has(key));
     input.closest(".plot-label").querySelector(".direct-note").hidden = !direct;
     input.closest(".plot-label").querySelector(".paused-note").hidden = !failure || input.checked;
   }
@@ -610,7 +623,8 @@ async function loadProjects(latest) {
       input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
       const map = p.maps?.find(m => m.id === c.map_id) || p.maps?.[0];
       name.textContent = map ? map.name + ": " + c.plot + (c.name === c.plot ? "" : " · " + c.name) : c.name;
-      model.textContent = (c.stage_model?.[c.stage] || c.model) + (c.stage_blender_mcp?.[c.stage] ?
+      input.dataset.unassigned = String(!assignedModel(c));
+      model.textContent = (assignedModel(c) || "Select a model in Stage settings") + (c.stage_blender_mcp?.[c.stage] ?
         " · " + agentName({platform:c.stage_platform?.[c.stage]}) + " · Blender MCP" : ""); text.append(name,model);
       const dataStatus = document.createElement("small");
       dataStatus.className = "data-status" + (c.data_available ? " present" : "");
