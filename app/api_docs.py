@@ -60,12 +60,20 @@ class PlotProfile(Message):
     blender_mcp: dict[str, BlenderClient]
 
 
+class MapOption(Message):
+    id: str
+    name: str
+    plots: list[str]  # Unassigned plots across all projects using this map.
+
+
 class PlotOptions(Message):
+    maps: list[MapOption] = []
     profiles: list[PlotProfile]
     areas: list[str] | None = None
 
 
 class Candidate(Message):
+    map_id: str | None = None
     name: str
     plot: str
     default_access: str = "litellm_api"
@@ -84,6 +92,8 @@ class Execution(Message):
 
 
 class Project(Message):
+    display_name: str | None = None
+    maps: list[MapOption] = []
     execution: Execution | None = None
     name: str
     session_mode: Literal["persistent", "ephemeral"]

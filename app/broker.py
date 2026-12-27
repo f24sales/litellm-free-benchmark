@@ -14,7 +14,8 @@ from .rpc import MAX_MESSAGE
 
 
 def candidate(name, candidate):
-    return runner.add_candidate(name, runner.CandidateIn(**candidate))
+    with runner._lock:
+        return runner.add_candidate(name, runner.CandidateIn(**candidate))
 
 
 def runtime(maximum, preview=False, expected=None, additions=(), loop_id=None, waiting=None):
@@ -23,6 +24,10 @@ def runtime(maximum, preview=False, expected=None, additions=(), loop_id=None, w
 
 def plot_options(name):
     project = runner.load_project(name)
+    if project.get("maps"):
+        maps = runner.public_project(project)["maps"]
+        return {"profiles": plot_setup.choices(runner.ROOT, project, runner.PROJECTS / name),
+                "maps": maps, "areas": maps[0]["plots"] if len(maps) == 1 else []}
     areas = runner.ROOT / "data/areas" / name
     used = {c.get("plot", c["name"]) for c in project["candidates"]}
     return {"profiles": plot_setup.choices(runner.ROOT, project, runner.PROJECTS / name),
@@ -36,17 +41,21 @@ def create_plot(name, candidate):
         source = runner.PROJECTS / name / "project.json"
         if not source.is_file():
             raise HTTPException(409, "Project directory required")
-        plot_setup.create(runner.ROOT, source, project, plot_setup.NewPlot(**candidate))
+        item = plot_setup.NewPlot(**candidate)
+        if project.get("maps") and not item.map_id and len(project["maps"]) == 1:
+            item.map_id = project["maps"][0]
+        runner.validate_assignment(project, dict(name=item.name, map_id=item.map_id, plot=item.plot or item.name))
+        plot_setup.create(runner.ROOT, source, project, item)
         return runner.public_project(runner.load_project(name))
 
 
-def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
+def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=(), map_id=None, plot=None):
     with loops._guard, runner._lock:
         project = runner.load_project(name)
         profiles = plot_setup.profiles(runner.ROOT, project)
         if cand not in profiles:
             raise HTTPException(404, "Unknown candidate profile")
-        env, _ = plot_setup.catalog(runner.ROOT, profiles[cand], cand)
+        env, _ = plot_setup.catalog(runner.ROOT, project, profiles[cand], cand)
         provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
         current = next(c for c in project["candidates"] if c["name"] == cand)
         default = current["model"]
@@ -78,6 +87,15 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=()):
         candidate = next((c for c in raw["candidates"] if c["name"] == cand), None)
         if candidate is None:
             raise HTTPException(404, "Unknown project candidate")
+        if map_id is not None or plot is not None:
+            if not (project.get("maps") and map_id and plot):
+                raise HTTPException(400, "Select a map and a plot together")
+            if (active and active["proc"].poll() is None) or any(
+                    job["project"] == name and job["candidate"] == cand
+                    for job in loops._read().get("active_runs", []) if loops._active):
+                raise HTTPException(409, "Wait for the candidate to finish before changing its plot")
+            runner.validate_assignment(project, dict(current, map_id=map_id, plot=plot), current)
+            candidate.update(map_id=map_id, plot=plot)
         candidate["excluded_stages"] = sorted(((excluded | removed) - plan.keys()) & available)
         selected = current.get("stage") if starting_stage is None else starting_stage
         if selected not in (existing | plan.keys()) - removed:

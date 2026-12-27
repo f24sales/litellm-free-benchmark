@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css?v=clients1">
+<title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css?v=maps1">
 <link rel="stylesheet" href="/static/gallery.css">
 <script defer src="/static/gallery.js"></script>
-<script defer src="/static/benchmark.js?v=clients1"></script></head>
+<script defer src="/static/benchmark.js?v=maps1"></script></head>
 <body><header><div class="wrap brand"><a class="benchmark-home" href="/"><img src="/favicon.svg" width="35" height="35" alt="">Benchmark</a><a class="wordmark" href="https://www.f24-sales.com/"><img src="/static/F24SALES_white_blue_dark_1200.png" alt="F24 SALES"></a></div></header>
 <main class="wrap"><div class="page-heading"><h1>Benchmark runs</h1>
 <a href="/docs" target="_blank" rel="noopener">OpenAPI ↗</a></div>
@@ -70,12 +70,14 @@
 </dialog>
 <dialog id="new-plot" aria-labelledby="plot-title"><form id="plot-form">
 <div class="dialog-heading"><div><small id="plot-project"></small><h2 id="plot-title">Add candidate</h2></div><button type="button" class="secondary" id="close-plot" aria-label="Close">×</button></div>
+<div id="new-location"></div>
 <label>Candidate ID<input name="name" required pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" maxlength="64" placeholder="plot_03" autofocus></label>
 <div class="form-pair"><label>Runner profile<select name="profile" required></select></label><label>Starting stage<select name="stage" required></select></label></div>
 <div class="form-pair"><label>Pi access<select name="access" required></select></label><label>Model<select name="model" required></select></label></div>
 <div class="form-pair"><label>Default thinking<select name="thinking"><option value="">Model default</option><option>low</option><option>medium</option><option>high</option></select></label><label>Stage 0 thinking<select name="stage_zero"><option value="">Use default</option><option>low</option><option>medium</option><option>high</option></select></label></div>
 <p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog><dialog id="stage-plan" aria-labelledby="stage-plan-title"><form id="stage-plan-form">
 <div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>
+<div id="plan-location"></div>
 <div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><div class="controls"><button type="button" class="secondary" id="stage-prev" aria-label="Previous starting stage">−</button><output id="selected-stage"></output><button type="button" class="secondary" id="stage-next" aria-label="Next starting stage">+</button></div><button id="save-plan">Save stages</button>
 </form></dialog>
 <dialog id="project-prompt" aria-labelledby="project-prompt-title"><form id="project-prompt-form">

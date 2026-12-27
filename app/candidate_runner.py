@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import blender_clients, project_prompt
+from . import blender_clients, map_catalog, project_prompt
 from .prompt_options import SCHEME_PROMPT
 
 
@@ -120,7 +120,20 @@ def initialize_session(root, project, candidate, podman):
         return
 
 
+def candidate_env(root, project, name):
+    base = root / "pi-env"
+    scoped = base / safe_id(project["name"])
+    # Preserve explicitly installed, shared host profiles for older projects.
+    if project.get("maps") and project.get("roots", {}).get("pi_env") != str(base):
+        if scoped.is_symlink():
+            raise HTTPException(409, "Invalid project profile directory")
+        base = scoped
+    return child(base, base / (safe_id(name) + ".env"))
+
+
 def area_path(root, project, candidate):
+    if project.get("maps"):
+        return map_catalog.plot_path(project, candidate)
     return root / "data" / "areas" / safe_id(project["name"]) / safe_id(candidate.get("plot") or candidate["name"])
 
 
@@ -236,7 +249,7 @@ def prepare(root, project, candidate, *, scheme=False):
         raise HTTPException(409, "Candidate has no installed Podman profile")
     workspace = child(project["roots"]["workspace"], candidate.get("workspace") or
                       Path(project["roots"]["workspace"]) / f"workspace_{name}")
-    env = child(root / "pi-env", root / "pi-env" / f"{name}.env")
+    env = candidate_env(root, project, name)
     if not env.is_file() or not workspace.is_dir():
         raise HTTPException(409, "Candidate environment or workspace is missing")
     if env.stat().st_mode & 0o077:
@@ -284,7 +297,7 @@ def prepare(root, project, candidate, *, scheme=False):
     if project.get("stages_dir") and helper.is_file() and not helper.is_symlink():
         args.extend(["-v", f"{helper}:/instructions/mcprep_ready.py:ro"])
     area = area_path(root, project, candidate)
-    if area.parent.is_dir():
+    if project.get("maps") or area.parent.is_dir():
         if not area.is_dir():
             raise HTTPException(409, "Candidate data directory is missing")
         args.extend(["-v", f"{area}:/data:ro", "-e", "BENCHMARK_DATA_DIR=/data"])

@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from .candidate_runner import area_path, child, ensure_runner, initialize_session, prepare, safe_id, session_mode, stage_files
-from . import audit
+from . import audit, map_catalog
 from .audit_index import diagnostic, settings as audit_settings
 from .candidate_job import pi_command
 from .run_map import launch_settings
@@ -70,11 +70,13 @@ def load_project(name: str) -> dict:
                 # never in the repo. Local wins over the SOT.
                 override = json.loads(local.read_text())
                 for k, v in override.items():
-                    if k in ("remove_container_after_run", "session_mode", "execution", "image_preprocessing"):
+                    if k in ("remove_container_after_run", "session_mode", "execution", "image_preprocessing", "maps"):
                         continue  # The private project owns its lifecycle policy.
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
                         for oc in v:
+                            if proj.get("maps"):
+                                oc = {k: v for k, v in oc.items() if k not in ("map_id", "plot")}
                             by_name[oc["name"]] = {**by_name.get(oc["name"], {}), **oc}
                         proj[k] = list(by_name.values())
                     elif isinstance(v, dict) and isinstance(proj.get(k), dict):
@@ -82,6 +84,8 @@ def load_project(name: str) -> dict:
                     else:
                         proj[k] = v
             for candidate in proj.get("candidates", []):
+                if proj.get("maps"):
+                    candidate["map_id"], candidate["plot"] = map_catalog.location(proj, candidate)
                 if "starting_stage" in candidate:
                     candidate["stage"] = candidate["starting_stage"]
                 if "workspace" not in candidate and proj.get("roots", {}).get("workspace"):
@@ -113,6 +117,7 @@ def podman(args: list[str]) -> subprocess.CompletedProcess:
 
 
 class CandidateIn(BaseModel):
+    map_id: str | None = None
     name: str
     plot: str
     model: str
@@ -198,16 +203,20 @@ def record_exit(code, event, started_at):
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
 
-def public_project(project):
-    return {"name": project["name"], "execution": project.get("execution"), "session_mode": session_mode(project),
+def public_project(project, taken=None):
+    if taken is None and project.get("maps"):
+        taken = map_catalog.claims(configured_projects())
+    maps = map_catalog.choices(project, taken) if project.get("maps") else []
+    return {"name": project["name"], "display_name": project.get("display_name", project["name"]),
+            "maps": maps, "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
+        {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
 
 
 
-def list_projects():
+def configured_projects():
     PROJECTS.mkdir(parents=True, exist_ok=True)
     out = []
     for d in sorted(PROJECTS.iterdir()):
@@ -215,7 +224,20 @@ def list_projects():
             out.append(load_project(d.name))
         elif d.suffix == ".json":
             out.append(load_project(d.stem))
-    return [public_project(project) for project in out]
+    return out
+
+
+def list_projects():
+    projects = configured_projects()
+    taken = map_catalog.claims(projects)
+    return [public_project(project, taken) for project in projects]
+
+
+def validate_assignment(project, candidate, current=None):
+    taken = map_catalog.claims(configured_projects()) if project.get("maps") else {}
+    map_catalog.check(project, candidate, taken)
+    if current and project.get("maps"):
+        map_catalog.check_move(project, current, candidate)
 
 
 def add_candidate(name: str, cand: CandidateIn):
@@ -224,14 +246,17 @@ def add_candidate(name: str, cand: CandidateIn):
     # Credentials, image, mounts and command are installed by the operator.
     # An API client may select only an already provisioned candidate profile.
     previous = next((item for item in proj["candidates"] if item["name"] == cand.name), {})
-    prepare(ROOT, proj, {**previous, **cand.model_dump()})
+    values = cand.model_dump(exclude_none=True)
+    proposed = {**previous, **values}
+    validate_assignment(proj, proposed, previous)
+    prepare(ROOT, proj, proposed)
     source = PROJECTS / name / "project.json"
     if not source.exists():
         source = PROJECTS / f"{name}.json"
     raw = json.loads(source.read_text())
     existing = next((item for item in raw["candidates"] if item["name"] == cand.name), {})
     raw["candidates"] = [c for c in raw["candidates"] if c["name"] != cand.name]
-    raw["candidates"].append({**existing, **cand.model_dump()})
+    raw["candidates"].append({**existing, **values})
     save_project(raw)
     return public_project(load_project(name))
 
@@ -343,6 +368,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         _running.clear(); _running.update(alive)
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, one render at a time")
+        validate_assignment(proj, c)
         plan = prepare(ROOT, proj, c, scheme=scheme)
         container, _, _, _, argv, stage = plan
         model = c.get("stage_model", {}).get(stage.stem.removeprefix("stage"), c["model"])

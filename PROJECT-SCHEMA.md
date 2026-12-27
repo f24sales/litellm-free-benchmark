@@ -168,3 +168,35 @@ If a template is supplied without `access`, its base catalog takes priority.
 A model offered by exactly one additional Pi profile selects that profile.
 The runner stores the ID in `default_access`. Individual `stage_access`
 settings take precedence. Existing candidates default to `litellm_api`.
+
+## Maps and plot ownership
+
+The private repository is organized by project and by reusable map.
+
+```text
+maps/<map_id>/map.json
+maps/<map_id>/terrain.blend
+maps/<map_id>/plots/<plot>/spec.json
+maps/<map_id>/plots/<plot>/passfile.json
+projects/<project>/project.json
+projects/<project>/stages/
+```
+
+Set `name` in map.json for the visible map label. The folder name is the stable
+map ID. The plot directory is the read-only input at `/data`. Store the clean
+scene at the map root when the project's tasks request a base scene.
+
+In project.json, set `display_name` and an ordered `maps` array of allowed map
+IDs. Each candidate has its own `name`, `map_id` and `plot`. Use a unique
+candidate name within a project. A plot belongs to at most one candidate
+across projects on that map. Different maps may reuse a plot ID.
+
+Read `GET /api/projects/{name}/plot-options` for available `maps[].plots`.
+Send `map_id` and `plot` with the candidate creation or stage plan request.
+The current plot remains selected in the editor. Moving a candidate requires
+an idle, empty workspace and no archived deliveries. A duplicate claim returns
+HTTP 409. Projects without a map catalog retain the previous area layout.
+
+Give each new project a separate workspace root. Set the local `roots.git`
+to the private checkout and use `pi-env/<project>/<candidate>.env` for new
+profiles. Keep credentials and host mounts outside the private map catalog.

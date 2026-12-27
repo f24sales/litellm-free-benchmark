@@ -58,7 +58,7 @@ let promptRequest = 0;
 async function openProjectPrompt(project) {
   const id = ++promptRequest;
   const path = "/api/projects/" + encodeURIComponent(project.name) + "/prompt";
-  el("prompt-project").textContent = project.name;
+  el("prompt-project").textContent = project.display_name || project.name;
   el("prompt-error").textContent = "";
   el("prompt-text").value = "";
   el("prompt-text").disabled = el("save-prompt").disabled = true;
@@ -184,12 +184,47 @@ function showPlotAccess() {
 }
 form.elements.profile.onchange = showPlotAccess;
 form.elements.access.onchange = showModels;
+function locationPicker(host, maps, current, onPick) {
+  host.replaceChildren();
+  if (!maps?.length) return () => ({});
+  const group = document.createElement("div");
+  group.className = "form-pair location-picker";
+  function field(text) {
+    const label = document.createElement("label"), input = document.createElement("select");
+    label.append(text, input);
+    group.append(label);
+    return input;
+  }
+  const map = field("Map"), plot = field("Plot");
+  const currentMap = current?.map_id || maps[0].id;
+  for (const item of maps) {
+    const option = new Option(item.name, item.id);
+    option.disabled = !item.plots.length && !(current && currentMap === item.id);
+    map.append(option);
+  }
+  map.value = current ? currentMap : (maps.find(m => m.plots.length)?.id || maps[0].id);
+  function updatePlots() {
+    const values = [...maps.find(m => m.id === map.value).plots];
+    if (current && currentMap === map.value) values.unshift(current.plot);
+    fillSelect(plot, values);
+    onPick?.(plot.value);
+  }
+  map.onchange = updatePlots;
+  plot.onchange = () => onPick?.(plot.value);
+  updatePlots();
+  host.append(group);
+  return () => current && currentMap === map.value && current.plot === plot.value
+    ? {} : {map_id:map.value, plot:plot.value};
+}
+let newLocation = () => ({});
 async function addPlot(project) {
   const version = ++dialogVersion;
   dialogProject = project;
   form.reset();
+  el("new-location").replaceChildren();
+  newLocation = () => ({});
   el("plot-title").textContent = "Add candidate";
-  el("plot-project").textContent = project.name;
+  el("plot-project").textContent = project.display_name || project.name;
   el("plot-error").textContent = "";
   fillSelect(form.elements.stage, project.stages.map(String), "0");
   dialogProfiles = [];
@@ -201,17 +236,28 @@ async function addPlot(project) {
     const options = await request("/api/projects/"+encodeURIComponent(project.name)+"/plot-options");
     if (version !== dialogVersion) return;
     const nameField = form.elements.name;
-    const replacement = document.createElement(options.areas === null ? "input" : "select");
+    const mapped = !!options.maps?.length;
+    const replacement = document.createElement(mapped || options.areas === null ? "input" : "select");
     replacement.name = "name";
     replacement.required = true;
-    if (options.areas === null) {
+    if (mapped || options.areas === null) {
       replacement.pattern = "[a-zA-Z0-9][a-zA-Z0-9_-]*";
       replacement.maxLength = 64;
     } else {
       fillSelect(replacement, options.areas);
     }
     nameField.replaceWith(replacement);
-    if (options.areas?.length === 0) throw Error("All prepared areas already have candidates.");
+    if (mapped) {
+      let suggested = "";
+      newLocation = locationPicker(el("new-location"), options.maps, null, plot => {
+        if (!replacement.value || replacement.value === suggested) {
+          suggested = project.candidates.some(c => c.name === plot) ? "" : plot;
+          replacement.value = suggested;
+        }
+      });
+    }
+    if (mapped ? !options.maps.some(m => m.plots.length) : options.areas?.length === 0)
+      throw Error("No free plots in this project.");
     dialogProfiles = options.profiles;
     fillSelect(form.elements.profile, dialogProfiles.map(p=>p.name));
     showPlotAccess();
@@ -224,6 +270,7 @@ dialog.onclose = () => { dialogVersion++; };
 form.onsubmit = async event => {
   event.preventDefault();
   const project = dialogProject, body = Object.fromEntries(new FormData(form));
+  Object.assign(body, newLocation());
   body.stage = Number(body.stage);
   body.thinking ||= null;
   body.stage_zero ||= null;
@@ -271,12 +318,15 @@ async function openStagePlan(project, candidate) {
   planDialog.dataset.candidate = candidate.name;
   planDialog.dataset.next = String(candidate.stage);
   error.textContent = "";
-  el("stage-plan-project").textContent = project.name + " / " + candidate.name;
+  el("plan-location").replaceChildren();
+  el("stage-plan-project").textContent = (project.display_name || project.name) + " / " + candidate.name;
   save.disabled = true;
   planDialog.showModal();
   const path = "/api/projects/" + encodeURIComponent(project.name);
   try {
-    const {profiles} = await request(path + "/plot-options");
+    const {profiles, maps} = await request(path + "/plot-options");
+    if (planDialog.dataset.project !== project.name || planDialog.dataset.candidate !== candidate.name) return;
+    const locationChoice = locationPicker(el("plan-location"), maps, candidate);
     const profile = profiles.find(p => p.name === candidate.name);
     if (!profile) throw Error("Pi profile unavailable");
     const controls = [];
@@ -420,7 +470,7 @@ async function openStagePlan(project, candidate) {
       const settings = Object.fromEntries(changes.map(c => [c.stage, choice(c)]));
       try {
         const removed = [...original].filter(n => !stages.includes(n));
-        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {stages:settings, starting_stage:stages[index], ...(removed.length ? {removed_stages:removed} : {})});
+        await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/stage-plan", "PUT", {...locationChoice(), stages:settings, starting_stage:stages[index], ...(removed.length ? {removed_stages:removed} : {})});
         await loadProjects();
         planDialog.close();
       } catch (e) { error.textContent = e.message; save.disabled = false; }
@@ -510,19 +560,29 @@ async function loadProjects(latest) {
     group.className = "project-card"; head.className = "project-head"; body.className = "project-body";
     parent.type = "checkbox"; parent.setAttribute("aria-label","Select all candidates in "+p.name);
     toggle.type = "button"; toggle.className = "project-toggle";
-    title.textContent = p.name; toggle.append(title,count);
+    title.textContent = p.display_name || p.name;
+    title.title = p.name;
+    toggle.append(title,count);
     body.id = "candidates-"+p.name; toggle.setAttribute("aria-controls",body.id);
     function disclose(open) {
       if (open) expanded.add(p.name); else expanded.delete(p.name);
       body.hidden = !open; toggle.setAttribute("aria-expanded",String(open));
     }
     toggle.onclick = () => disclose(body.hidden);
+    const summary = (p.maps || []).flatMap(map => {
+      const plots = p.candidates.filter(c => c.map_id === map.id).map(c => c.plot).sort();
+      if (!plots.length) return [];
+      const numbers = plots.map(id => /^plot_(\d+)$/.exec(id)?.[1]);
+      const contiguous = numbers.every((n, i) => n && Number(n) === Number(numbers[0]) + i);
+      const label = contiguous && plots.length > 1 ? "Plots " + numbers[0] + "–" + numbers.at(-1) : plots.join(", ");
+      return [map.name + ": " + label];
+    });
     function refresh() {
       const n = children.filter(input => input.checked).length;
       parent.checked = n > 0 && n === children.length;
       parent.indeterminate = n > 0 && n < children.length;
       parent.disabled = !children.some(input => !input.disabled);
-      count.textContent = n + " / " + children.length + " selected";
+      count.textContent = [...summary, n + " / " + children.length + " selected"].join(" · ");
     }
     group.refreshCount = refresh;
     function choose(input,checked) {
@@ -548,7 +608,8 @@ async function loadProjects(latest) {
       const name = document.createElement("b"), model = document.createElement("small");
       row.className = "plot-row"; label.className = "plot-label";
       input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
-      name.textContent = c.name;
+      const map = p.maps?.find(m => m.id === c.map_id) || p.maps?.[0];
+      name.textContent = map ? map.name + ": " + c.plot + (c.name === c.plot ? "" : " · " + c.name) : c.name;
       model.textContent = (c.stage_model?.[c.stage] || c.model) + (c.stage_blender_mcp?.[c.stage] ?
         " · " + agentName({platform:c.stage_platform?.[c.stage]}) + " · Blender MCP" : ""); text.append(name,model);
       const dataStatus = document.createElement("small");
@@ -582,7 +643,15 @@ async function loadProjects(latest) {
     body.append(footer);
     const add = document.createElement("button");
     add.type = "button"; add.className = "add-plot"; add.textContent = "+ Add candidate";
-    add.onclick = () => addPlot(p); footer.append(add);
+    const full = p.maps?.length && !p.maps.some(m => m.plots.length);
+    if (full) {
+      const note = document.createElement("small");
+      note.textContent = "All plots assigned";
+      footer.append(note);
+    } else {
+      add.onclick = () => addPlot(p);
+      footer.append(add);
+    }
     if (p.has_prompt) {
       const editPrompt = document.createElement("button");
       editPrompt.type = "button";
@@ -594,7 +663,7 @@ async function loadProjects(latest) {
     refresh();
     if (!expandedBefore.has(p.name)) {
       expandedBefore.add(p.name);
-      if (parent.checked || parent.indeterminate) expanded.add(p.name);
+      if (projects.length === 1) expanded.add(p.name);
     }
     disclose(expanded.has(p.name)); group.append(head,body); box.append(group);
   }

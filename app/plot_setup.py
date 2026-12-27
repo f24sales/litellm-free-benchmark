@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import blender_clients
-from .candidate_runner import profile_access, api_models, safe_id, stage_files
+from .candidate_runner import profile_access, api_models, candidate_env, safe_id, stage_files
 
 Effort = Literal["low", "medium", "high"]
 
@@ -26,6 +26,8 @@ class StageChoice(BaseModel):
 
 class StagePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    map_id: str | None = None
+    plot: str | None = None
     stages: dict[int, StageChoice]
     starting_stage: int | None = None
     removed_stages: tuple[int, ...] = ()
@@ -34,6 +36,8 @@ class StagePlan(BaseModel):
 class NewPlot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
+    map_id: str | None = None
+    plot: str | None = None
     profile: str = Field(description="Runner template name or installed Pi access ID from plot-options.")
     access: str | None = Field(default=None, description="Pi access ID under profiles[].access.pi. Omit for a unique model match.")
     model: str
@@ -47,8 +51,8 @@ def profiles(root, project):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
 
-def catalog(root, profile, name):
-    lines = (root / "pi-env" / (safe_id(name) + ".env")).read_text().splitlines()
+def catalog(root, project, profile, name):
+    lines = candidate_env(root, project, name).read_text().splitlines()
     env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#") and "=" in line)
     provider = env["PI_PROVIDER_ALIAS"].strip('"\'')
     return env, api_models(profile, provider)
@@ -61,7 +65,7 @@ def choices(root, project, project_dir=None):
     for candidate in project["candidates"]:
         name = candidate["name"]
         if name in installed:
-            env, models = catalog(root, installed[name], name)
+            env, models = catalog(root, project, installed[name], name)
             images = {"pi": project["image"]}
             available = {"pi": models}
             if installed[name].get("vibe_image"):
@@ -88,7 +92,7 @@ def write_json(path, data):
     os.replace(file.name, path)
 
 
-def resolve_profile(root, installed, candidates, item):
+def resolve_profile(root, project, installed, candidates, item):
     """Match only project-approved templates and Pi catalogs, never a client path."""
     templates = {k: v for k, v in installed.items() if k in candidates}
     name, access = item.profile, item.access
@@ -106,7 +110,7 @@ def resolve_profile(root, installed, candidates, item):
             raise HTTPException(400, "Profile and access ID disagree")
         access = key
     template = templates[name]
-    env, _ = catalog(root, template, name)
+    env, _ = catalog(root, project, template, name)
     provider = env["PI_PROVIDER_ALIAS"].strip('"\'')
     available = profile_access(template, provider, "pi")
     # New candidates inherit only the base API and registered Pi profiles.
@@ -134,13 +138,13 @@ def create(root, source, project, item):
     if len(name) > 64 or item.stage not in stage_files(project):
         raise HTTPException(400, "Invalid candidate ID or stage")
     areas = root / "data/areas" / project["name"]
-    if areas.is_dir() and not (areas / name).is_dir():
+    if not project.get("maps") and areas.is_dir() and not (areas / name).is_dir():
         raise HTTPException(400, "Select a prepared candidate data directory")
     installed = profiles(root, project)
     candidates = {c["name"] for c in project["candidates"]}
-    template, env, access = resolve_profile(root, installed, candidates, item)
+    template, env, access = resolve_profile(root, project, installed, candidates, item)
     workspace = Path(project["roots"]["workspace"]) / ("workspace_" + name)
-    env_path = root / "pi-env" / (name + ".env")
+    env_path = candidate_env(root, project, name)
     if name in candidates or name in installed or env_path.exists() or workspace.exists():
         raise HTTPException(409, "Candidate ID or workspace already exists")
     # Transfer only the model connection. Private workspace, session and listener
@@ -154,10 +158,13 @@ def create(root, source, project, item):
             options.extend((arg, next(args)))
         elif arg.startswith(("--systemd=", "--cpus=")):
             options.append(arg)
-    profile = dict(name="blender_" + name, workspace=str(workspace), models=template["models"], options=options)
+    container = "blender_" + (project["name"] + "_" if project.get("maps") else "") + name
+    profile = dict(name=container, workspace=str(workspace), models=template["models"], options=options)
     if template.get("pi_profiles"):
         profile["pi_profiles"] = template["pi_profiles"]
     entry = dict(name=name, plot=name, model=item.model, stage=item.stage, session_volume=project["name"]+"_"+name)
+    if project.get("maps"):
+        entry.update(map_id=item.map_id, plot=item.plot or name)
     if access != "litellm_api":
         entry["default_access"] = access
     if item.thinking:
@@ -167,6 +174,7 @@ def create(root, source, project, item):
     raw = json.loads(source.read_bytes())
     raw["candidates"].append(entry)
     profile_path = root / "custom" / project["name"] / "podman.json"
+    env_path.parent.mkdir(mode=0o700, exist_ok=True)
     workspace.mkdir(mode=0o700)
     env_created = profile_written = False
     try:

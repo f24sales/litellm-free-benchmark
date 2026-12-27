@@ -170,7 +170,9 @@ def projects():
 
 @api.put("/api/projects/{name}/candidates/{cand}/stage-plan", tags=["Projects"])
 def set_stage_plan(name: str, cand: str, body: StagePlan):
-    """Replace submitted stage rows only. Use removed_stages for explicit deletions.
+    """Set map_id and plot together to change an unused candidate's location.
+    Each map and plot pair is exclusive across projects. Conflicts return HTTP 409.
+    Replace submitted stage rows only. Use removed_stages for explicit deletions.
 
     Set blender_mcp=true with platform pi or hermes to use the scene in the
     candidate container. Choose a compatible access and model from plot-options.
@@ -209,7 +211,9 @@ def edit_project_variables(name: str, body: ProjectVariables):
 
 @api.get("/api/projects/{name}/plot-options", tags=["Projects"], responses={200: {"model": api_docs.PlotOptions}})
 def plot_options(name: str):
-    """List installed profiles. profiles[].blender_mcp maps client names to from_stage and required."""
+    """List project maps, free plots by map and installed agent profiles.
+    Select maps[].id as map_id and one of its plots as plot. Occupied plots are omitted.
+    """
     return call("plotOptions", name=name)
 
 
@@ -217,6 +221,8 @@ def plot_options(name: str):
 def create_plot(name: str, body: NewPlot):
     """Create one candidate without starting a run.
 
+    For a mapped project select map_id and plot from plot-options. The candidate
+    name is independent of the plot ID. An occupied plot returns HTTP 409.
     Use a template name from plot-options as profile, and an ID from its
     access.pi map as access. Use an exact model ID from that access.
     An installed Pi profile ID can also be supplied directly as profile.

@@ -134,8 +134,9 @@ def base_input(project, area, tasks, *, previous):
     base = before.get("base_scene")
     if not base or (previous and not before.get("base_with_previous")):
         return None
-    scene = area.parent / base
-    if (scene.parent.name != project.name or scene.resolve() != scene
+    mapped = area.parent.name == "plots" and area.parents[2].name == "maps"
+    scene = (area.parents[1] if mapped else area.parent) / base
+    if ((not mapped and scene.parent.name != project.name) or scene.resolve() != scene
             or not scene.is_file() or not scene.stat().st_size):
         raise ValueError("Missing or invalid project base scene")
     return scene

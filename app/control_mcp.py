@@ -33,7 +33,7 @@ TOOLS = [
     tool("loop_status", "Read the current loop, live events and direct_runs.", {}, []),
     tool("run_candidate", "Start one standalone job. Set dry_run to validate only.",
          {**TARGET, "dry_run": {"type": "boolean"}}, ["name", "cand"]),
-    tool("plot_options", "List model access, agents and supported Blender MCP stages.", {"name": TEXT}, ["name"]),
+    tool("plot_options", "List project maps, free plots, model access, agents and Blender MCP stages.", {"name": TEXT}, ["name"]),
     tool("projects", "List candidates, available stages and session volumes.", {}, []),
     tool("cancel", "Stop a loop or candidate by ID. For a direct job use scope and loop_id direct and its exact log_url.",
          {"loop_id": TEXT, "scope": {"enum": ["candidate", "loop", "direct"]}, "log_url": TEXT}, ["scope", "loop_id"]),
@@ -48,11 +48,15 @@ CONTROLS = {
     "start_loop": (main.LoopIn, main.loop, "Start a loop for selected projects and candidates."),
     "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation by loop ID. Use mode=loop, remaining=true, runs=0 to finish active runs without starting more."),
     "set_runtime": (main.RuntimeIn, main.runtime, "Preview parallelism or queue changes, then pass the preview as expected to apply."),
-    "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Replace submitted stage rows only. Omitted stages are preserved unless listed in removed_stages."),
+    "create_plot": (main.NewPlot, main.create_plot, "Create a candidate in project using the selected map_id, plot and profile."),
+    "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Update stage rows or assign an unused candidate with map_id and plot. Omitted stages are preserved unless removed."),
 }
 for operation, (model, _, description) in CONTROLS.items():
     schema = model.model_json_schema()
     schema["additionalProperties"] = False
+    if operation == "create_plot":
+        schema["properties"]["project"] = TEXT
+        schema["required"].append("project")
     if operation == "set_stage_plan":
         schema["properties"].update(TARGET)
         schema["required"].extend(TARGET)
@@ -64,6 +68,8 @@ def invoke(name, args):
         model, handler, _ = CONTROLS[name]
         inputs = args.copy()
         target = {}
+        if name == "create_plot":
+            target = {"name": inputs.pop("project")}
         if name == "set_stage_plan":
             target = {key: inputs.pop(key) for key in TARGET}
             if not all(isinstance(value, str) for value in target.values()):
