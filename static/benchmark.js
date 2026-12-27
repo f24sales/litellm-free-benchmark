@@ -119,16 +119,46 @@ async function openProjectPrompt(project) {
 }
 el("close-prompt").onclick = () => promptDialog.close();
 let selectedMode = "loop", savingMode = false;
+function sharedSequences(selected) {
+  let common;
+  for (const project of projects) {
+    if (!Object.hasOwn(selected, project.name)) continue;
+    const names = selected[project.name];
+    const plots = project.candidates.filter(c => names.includes(c.name));
+    const available = (project.stages || []).filter(stage => stage >= 0 && stage <= 99 &&
+      plots.every(c => !c.excluded_stages?.includes(stage) && assignedModel(c, stage)));
+    common = common ? common.filter(stage => available.includes(stage)) : available;
+  }
+  const ranges = [];
+  for (const stage of (common || []).sort((a,b) => a-b)) {
+    const previous = ranges.at(-1);
+    if (previous && stage === previous.last + 1) previous.last = stage;
+    else ranges.push({first:stage, last:stage});
+  }
+  return ranges.filter(r => r.first < r.last);
+}
+let previousRanges = "";
 function plan() {
-  const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
+  const selected = selection();
+  const n = Object.values(selected).reduce((a,names)=>a+names.length,0);
   const active = state.status === "running";
   const span = active ? state.stage_range : null;
-  if (span) {
-    el("first-stage").value = span.first;
-    el("last-stage").value = span.last;
+  const ranges = state.status !== "unknown" && !active && selectedMode === "loop" ? sharedSequences(selected) : [];
+  const checkbox = el("sequence");
+  el("sequence-option").hidden = checkbox.disabled = !ranges.length;
+  if (checkbox.disabled) checkbox.checked = false;
+  const contains = r => r.first <= el("first-stage").valueAsNumber &&
+    el("first-stage").valueAsNumber < el("last-stage").valueAsNumber &&
+    el("last-stage").valueAsNumber <= r.last;
+  // Only reset an incompatible range when the available stages change, never during typing.
+  const rangeKey = JSON.stringify(ranges);
+  if (span || (ranges.length && rangeKey !== previousRanges && !ranges.some(contains))) {
+    const range = span || ranges.reduce((a,b) => b.last-b.first > a.last-a.first ? b : a);
+    el("first-stage").value = range.first;
+    el("last-stage").value = range.last;
   }
-  const sequence = active ? !!span : selectedMode === "loop" && el("sequence").checked;
-  el("sequence-option").hidden = selectedMode !== "loop" || active;
+  previousRanges = rangeKey;
+  const sequence = !!span || checkbox.checked;
   for (const edge of ["first", "last"]) {
     el(edge+"-control").hidden = !sequence;
     el(edge+"-stage").disabled = active || !sequence;
@@ -136,12 +166,12 @@ function plan() {
   const first = el("first-stage").valueAsNumber, last = el("last-stage").valueAsNumber;
   const rounds = sequence ? last-first+1 : el("rounds").valueAsNumber;
   const valid = selectedMode !== "loop" || (Number.isInteger(rounds) && rounds >= 1 && rounds <= 100 &&
-    (!sequence || (Number.isInteger(first) && first >= 0 && last <= 99)));
+    (!sequence || (Number.isInteger(first) && (!!span || ranges.some(contains)))));
   const total=selectedMode === "once" ? n : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
   if (sequence) el("plan").textContent = valid && n
     ? total+" runs · Each plot advances from stage "+first+" to "+last+" on successive turns."
-    : "Select plots and a valid ascending stage range.";
+    : "Choose consecutive stages within " + ranges.map(r => r.first+"–"+r.last).join(" or ") + ".";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   const running = state.status === "running";
   el("mode-help").hidden = !running;
