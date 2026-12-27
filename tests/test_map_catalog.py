@@ -148,3 +148,26 @@ def test_all_maps_is_project_specific_and_dynamic(maps):
     broker.set_stage_plan("first", "seed", {}, map_id="Delta", plot="plot_01")
     assert json.loads(path.read_text())["maps"] == ["*"]
     assert runner.load_project("first")["candidates"][0]["map_id"] == "Delta"
+
+
+def test_blank_candidate_has_no_inherited_model_or_extra_stages(maps):
+    from app import loops
+
+    folder = runner.PROJECTS / "first"
+    (folder / "stages/stage1.txt").write_text("Build")
+    body = dict(name="plot_03", map_id="Island", plot="plot_03", profile="seed")
+    with pytest.raises(HTTPException):
+        broker.create_plot("first", dict(body, stage=1))
+    with pytest.raises(HTTPException):
+        broker.create_plot("first", dict(body, profile="unknown"))
+    result = control_mcp.invoke("create_plot", dict(body, project="first"))
+    row = result["candidates"][-1]
+    assert row["stage"] == 0 and row["planned_stages"] == [0]
+    assert row["model"] == "" and not any(k.startswith("stage_") for k in row)
+    assert "PI_MODEL=" not in (maps / "pi-env/first/plot_03.env").read_text()
+    with pytest.raises(HTTPException, match="needs a model"):
+        loops.require_model(row)
+    result = broker.set_stage_plan("first", "plot_03", {0: {"model": "test"}})
+    assigned = result["candidates"][-1]
+    assert assigned["stage_model"] == {"0": "test"}
+    assert assigned["planned_stages"] == [0]

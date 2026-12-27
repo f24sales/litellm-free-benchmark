@@ -42,7 +42,7 @@ class NewPlot(BaseModel):
     blender_mcp: bool = Field(False, strict=True, description="Required for Hermes. Check the stage in plot-options.")
     profile: str = Field(description="Runner template name or installed Pi access ID from plot-options.")
     access: str | None = Field(default=None, description="Access ID under profiles[].access[platform]. Omit for a unique model match.")
-    model: str
+    model: str | None = Field(default=None, description="Omit to create a blank stage 0. Assign its model later with stage-plan.")
     stage: int = Field(default=0, ge=0, description="Initial stage. Defaults to stage 0. No later prompts are added automatically.")
     thinking: Effort | None = None
     stage_zero: Effort | None = None
@@ -124,6 +124,14 @@ def resolve_profile(root, project, installed, candidates, item):
     if not templates:
         templates = {k: v for k, v in installed.items() if k in candidates}
     name, access = item.profile, item.access
+    if item.model is None:
+        if name not in templates:
+            raise HTTPException(400, "Select a runner profile from plot-options")
+        if item.stage or access or item.thinking or item.stage_zero or item.blender_mcp or item.platform != "pi":
+            raise HTTPException(400, "A blank candidate starts at stage 0 without execution settings")
+        template = templates[name]
+        env, _ = catalog(root, project, template, name)
+        return template, env, None
     if name not in templates:
         # A standalone Pi profile may be shared by multiple container templates.
         matches = [(key, template, candidate) for candidate, template in templates.items()
@@ -184,7 +192,7 @@ def create(root, source, project, item):
     model_env = {key:env[key] for key in ("OPENAI_V1_URL","OPENAI_V1_KEY","PI_PROVIDER_ALIAS")}
     reusable = "_template_env" in template
     model_env["BLENDER_API_TOKEN"] = secrets.token_urlsafe(36)
-    if not reusable:
+    if not reusable and item.model is not None:
         model_env["PI_MODEL"] = item.model
     options = []
     args = iter(template["options"])
@@ -202,16 +210,16 @@ def create(root, source, project, item):
             profile["access"] = {"mistral_oauth": oauth}
     if template.get("pi_profiles"):
         profile["pi_profiles"] = template["pi_profiles"]
-    entry = dict(name=name, plot=name, model=item.model, stage=item.stage, session_volume=project["name"]+"_"+name)
+    entry = dict(name=name, plot=name, model=item.model or "", stage=item.stage, session_volume=project["name"]+"_"+name)
     if project.get("maps"):
         entry.update(map_id=item.map_id, plot=item.plot or name)
     stage = str(item.stage)
-    if reusable:
+    if reusable and item.model is not None:
         # Keep all other stages unconfigured, including their access and model.
         entry.update(model="", stage_model={stage: item.model}, stage_access={stage: access})
-    elif access != "litellm_api":
+    elif access and access != "litellm_api":
         entry["default_access"] = access
-    if reusable or item.platform != "pi":
+    if item.model is not None and (reusable or item.platform != "pi"):
         entry["stage_platform"] = {stage: item.platform}
     if item.blender_mcp:
         entry["stage_blender_mcp"] = {stage: True}

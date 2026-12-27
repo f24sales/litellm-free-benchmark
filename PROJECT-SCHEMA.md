@@ -166,7 +166,17 @@ contains a `profile.json` with the same `models`, `options` and optional
 profile, plus a private `.env` (mode 0600) with `OPENAI_V1_URL`,
 `OPENAI_V1_KEY` and `PI_PROVIDER_ALIAS`. Keep these files outside Git.
 A template reserves no plots. New candidates get their own workspace and
-listener credential. Only the selected stage initially has a model.
+listener credential. The WebUI creates a blank stage 0 and opens Stage
+settings. The candidate cannot run until a model has been assigned.
+
+To do the same via POST `/api/projects/{name}/plots` or MCP `create_plot`,
+supply just the location, candidate ID and runner profile.
+
+```json
+{"name":"plot_07","map_id":"Mainau","plot":"plot_07","profile":"litellm-free"}
+```
+
+To explicitly configure a stage during creation, follow the steps below.
 
 Read `GET /api/projects/{name}/plot-options` or MCP `plot_options`.
 Choose a free plot under `maps[].plots`, a profile marked `template: true`,

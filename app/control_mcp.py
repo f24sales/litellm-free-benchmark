@@ -48,7 +48,7 @@ CONTROLS = {
     "start_loop": (main.LoopIn, main.loop, "Start a loop for selected projects and candidates."),
     "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation by loop ID. Use mode=loop, remaining=true, runs=0 to finish active runs without starting more."),
     "set_runtime": (main.RuntimeIn, main.runtime, "Preview parallelism or queue changes, then pass the preview as expected to apply."),
-    "create_plot": (main.NewPlot, main.create_plot, "Create a candidate in project using the selected map_id, plot and profile."),
+    "create_plot": (main.NewPlot, main.create_plot, "Create a candidate in project using map_id, plot and profile. Omit model to start with a blank stage 0."),
     "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Update stage rows or assign an unused candidate with map_id and plot. Omitted stages are preserved unless removed."),
 }
 for operation, (model, _, description) in CONTROLS.items():
