@@ -51,6 +51,8 @@ def status(name, cand, start=False):
     global _active
     key = (name, cand)
     project, candidate, config, source = _inputs(name, cand)
+    if start:
+        runner.require_enabled(candidate)
     root = runner.PROJECTS / name
     if gallery.use_plan(config, candidate.get("stage")):
         return plan_status(name, project, candidate, config, start)
@@ -89,7 +91,8 @@ def status(name, cand, start=False):
 
 
 def render_now(name, cand):
-    return status(name, cand, start=True)
+    with runner._lock:
+        return status(name, cand, start=True)
 
 
 def _worker(key, project, candidate, config, source, stamp):

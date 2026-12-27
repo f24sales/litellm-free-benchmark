@@ -75,6 +75,8 @@ def load_project(name: str) -> dict:
                     if k == "candidates":
                         by_name = {c["name"]: c for c in proj.get("candidates", [])}
                         for oc in v:
+                            # Only the project owns plot reservations.
+                            oc = {k: value for k, value in oc.items() if k != "enabled"}
                             if proj.get("maps"):
                                 oc = {k: v for k, v in oc.items() if k not in ("map_id", "plot")}
                             by_name[oc["name"]] = {**by_name.get(oc["name"], {}), **oc}
@@ -203,6 +205,11 @@ def record_exit(code, event, started_at):
         stream.write(f"{stamp} finished (exit {code})" + (f" {detail}" if detail else "") + "\n")
 
 
+def require_enabled(candidate):
+    if not candidate.get("enabled", True):
+        raise HTTPException(409, f"Candidate {candidate['name']} is disabled")
+
+
 def planned_stages(candidate):
     """Prompt files are templates. Only stage zero and saved candidate choices form a plan."""
     stages = {0}
@@ -220,7 +227,9 @@ def public_project(project, taken=None):
     return {"name": project["name"], "display_name": project.get("display_name", project["name"]),
             "maps": maps, "execution": project.get("execution"), "session_mode": session_mode(project),
             "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
-        {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {"planned_stages": sorted(planned_stages(candidate)),
+        {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {
+         "enabled": candidate.get("enabled", True),
+         "planned_stages": sorted(planned_stages(candidate)),
          "data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
@@ -257,6 +266,7 @@ def add_candidate(name: str, cand: CandidateIn):
     # Credentials, image, mounts and command are installed by the operator.
     # An API client may select only an already provisioned candidate profile.
     previous = next((item for item in proj["candidates"] if item["name"] == cand.name), {})
+    require_enabled(previous)
     values = cand.model_dump(exclude_none=True)
     if proj.get("stages_dir") and not previous:
         values["stage"] = 0
@@ -280,6 +290,8 @@ def configure_candidate(name, cand, stage=None, reset=False):
     if candidate is None:
         raise HTTPException(404, "Unknown candidate")
     with _lock:
+        if not reset:
+            require_enabled(candidate)
         if reset and any(v["proc"].poll() is None for v in _running.values()):
             raise HTTPException(409, "Wait for the current run to finish before resetting a session")
         if reset:
@@ -372,11 +384,12 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
 def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False, assignment=None):
     from . import oneshot
     safe_id(cand)
-    proj = project_snapshot if project_snapshot is not None else load_project(name)
-    c = next((x for x in proj["candidates"] if x["name"] == cand), None)
-    if not c:
-        raise HTTPException(404, "candidate not found")
     with _lock:
+        proj = project_snapshot if project_snapshot is not None else load_project(name)
+        c = next((x for x in proj["candidates"] if x["name"] == cand), None)
+        if not c:
+            raise HTTPException(404, "candidate not found")
+        require_enabled(c)
         alive = {k: v for k, v in _running.items() if v["proc"].poll() is None}
         _running.clear(); _running.update(alive)
         if len(alive) >= runtime()["max_containers"]:

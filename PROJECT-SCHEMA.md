@@ -224,3 +224,14 @@ HTTP 409. Projects without a map catalog retain the previous area layout.
 Give each new project a separate workspace root. Set the local `roots.git`
 to the private checkout and use `pi-env/<project>/<candidate>.env` for new
 profiles. Keep credentials and host mounts outside the private map catalog.
+
+### Candidate availability
+
+A candidate's optional `enabled` flag in `project.json` defaults to true.
+The switch in Stage settings controls this flag independently of loop selection.
+Use PUT `/api/projects/{name}/candidates/{cand}/enabled` with
+`{"enabled":false}` or the MCP tool `set_candidate_enabled` to disable a
+candidate. This releases its map and plot across all projects, removes future
+turns, and keeps its workspace, stage plan, and saved renders. Finish or cancel
+an active run first. Enabling requires the original plot to be free and does
+not queue a run. A conflicting run or reservation returns HTTP 409.

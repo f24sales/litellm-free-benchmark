@@ -139,6 +139,11 @@ def continue_completed(loop_id, mode, turns):
             raise HTTPException(409, "Completed run has changed")
         if mode not in ("loop", "infinite") or type(turns) is not int or not 0 <= turns <= 100:
             raise HTTPException(400, "Invalid continuation")
+        project = runner.load_project(state["project"])
+        candidate = next((c for c in project["candidates"] if c["name"] == state["candidate"]), None)
+        if candidate is None:
+            raise HTTPException(409, "Candidate no longer exists")
+        require_model(candidate)
         queue = [(state["project"], state["candidate"])]
         state.pop("finished", None)
         state.update(status="running", phase="Queued", mode=mode, queue_size=1,
@@ -166,6 +171,7 @@ def set_mode(state, mode, runs):
 
 
 def require_model(candidate, stage=None):
+    runner.require_enabled(candidate)
     level = candidate.get("stage", 0) if stage is None else stage
     if candidate.get("model") == "" and not candidate.get("stage_model", {}).get(str(level)):
         raise HTTPException(409, f"{candidate['name']} needs a model for stage {level}")
@@ -195,7 +201,8 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
             project = runner.load_project(name)
             durable = oneshot.enabled(project) and durable
             available = {candidate["name"] for candidate in project["candidates"]}
-            wanted = available - {item["candidate"] for item in deselected if item["project"] == name}
+            wanted = {c["name"] for c in project["candidates"] if c.get("enabled", True)}
+            wanted -= {item["candidate"] for item in deselected if item["project"] == name}
             if candidates is not None:
                 selection = candidates[name]
                 if not isinstance(selection, list) or not selection or not all(isinstance(s, str) and s in available for s in selection):
@@ -273,22 +280,27 @@ def reselect(state, pairs):
                            if (item["project"], item["candidate"]) not in selected]
 
 
-def withdraw(state, job):
-    """Remove a failed candidate without changing the next turn or reusing slot IDs."""
+def remove_from_queue(state, target):
+    """Remove unissued turns while preserving the next turn and existing slot IDs."""
     queue = state["queue"]
-    cursor = state["position"] % len(queue)
-    target = (job["project"], job["candidate"])
+    cursor = state.get("position", 0) % len(queue)
+    state.setdefault("position", 0)
     rotation = [pair for pair in queue[cursor:] + queue[:cursor] if tuple(pair) != target]
     offset = state["position"] % len(rotation) if rotation else 0
     state["queue"] = rotation[-offset:] + rotation[:-offset] if offset else rotation
     state["queue_size"] = len(rotation)
     if state["total"] is not None:
-        # Only remove the failed plot's unissued slots. An active peer may
+        # Only remove this plot's unissued slots. An active peer may
         # already have started the next round by the time this failure arrives.
         left = max(0, state["total"] - state["position"])
         cycles, tail = divmod(left, len(queue))
         order = queue[cursor:] + queue[:cursor]
         state["total"] -= cycles + sum(tuple(pair) == target for pair in order[:tail])
+
+
+def withdraw(state, job):
+    target = (job["project"], job["candidate"])
+    remove_from_queue(state, target)
     state.setdefault("deselected", []).append(dict(project=target[0], candidate=target[1],
                                                    event=f"{state['id']}:{job['slot']}"))
 

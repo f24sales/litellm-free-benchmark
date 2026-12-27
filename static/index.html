@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css">
+<title>Benchmark runs | F24 SALES</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/static/benchmark.css?v=candidate-switch">
 <link rel="stylesheet" href="/static/gallery.css">
 <script defer src="/static/gallery.js"></script>
-<script defer src="/static/benchmark.js?v=blank-stage-zero"></script></head>
+<script defer src="/static/benchmark.js?v=candidate-switch"></script></head>
 <body><header><div class="wrap brand"><a class="benchmark-home" href="/"><img src="/favicon.svg" width="35" height="35" alt="">Benchmark</a><a class="wordmark" href="https://www.f24-sales.com/"><img src="/static/F24SALES_white_blue_dark_1200.png" alt="F24 SALES"></a></div></header>
 <main class="wrap"><div class="page-heading"><h1>Benchmark runs</h1>
 <a href="/docs" target="_blank" rel="noopener">OpenAPI ↗</a></div>
@@ -76,8 +76,14 @@
 <p>Stage 0 starts blank. Choose its agent and model in Stage settings.</p>
 <p id="plot-error" role="alert"></p><button id="create-plot" type="submit">Create candidate</button></form></dialog><dialog id="stage-plan" aria-labelledby="stage-plan-title"><form id="stage-plan-form">
 <div class="dialog-heading"><div><small id="stage-plan-project"></small><h2 id="stage-plan-title">Stage settings</h2></div><button type="button" class="secondary" id="close-plan" aria-label="Close">×</button></div>
+<div class="candidate-switch">
+<div><strong id="enabled-label">Candidate enabled</strong><small id="enabled-note" aria-live="polite"></small></div>
+<button id="candidate-enabled" type="button" role="switch" aria-checked="true" aria-labelledby="enabled-label" aria-describedby="enabled-note"></button>
+</div>
+<p id="enabled-error" role="alert"></p>
+<div id="stage-editor">
 <div id="plan-location"></div>
-<div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><div class="controls"><button type="button" class="secondary" id="stage-prev" aria-label="Previous starting stage">−</button><output id="selected-stage"></output><button type="button" class="secondary" id="stage-next" aria-label="Next starting stage">+</button></div><button id="save-plan">Save stages</button>
+<div id="stage-plan-rows"></div><p id="stage-plan-error" role="alert"></p><div class="controls"><button type="button" class="secondary" id="stage-prev" aria-label="Previous starting stage">−</button><output id="selected-stage"></output><button type="button" class="secondary" id="stage-next" aria-label="Next starting stage">+</button></div><button id="save-plan">Save stages</button></div>
 </form></dialog>
 <dialog id="project-prompt" aria-labelledby="project-prompt-title"><form id="project-prompt-form">
 <div class="dialog-heading"><div><small id="prompt-project"></small><h2 id="project-prompt-title">Project prompt</h2></div><button type="button" class="secondary" id="close-prompt" aria-label="Close">×</button></div>

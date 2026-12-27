@@ -171,3 +171,55 @@ def test_blank_candidate_has_no_inherited_model_or_extra_stages(maps):
     assigned = result["candidates"][-1]
     assert assigned["stage_model"] == {"0": "test"}
     assert assigned["planned_stages"] == [0]
+
+
+def test_disabled_candidate_releases_plot_and_reclaims_only_when_free(maps, monkeypatch):
+    from app import loops
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "BEARER", "fixture")
+    client = TestClient(main.app)
+    client.cookies.set("orchestrator_bearer", "fixture")
+    url = "/api/projects/first/candidates/seed/enabled"
+    original = runner.load_project("first")["candidates"][0]
+    assert client.put(url, json={"enabled": "false"}).status_code == 422
+    response = client.put(url, json={"enabled": False})
+    assert response.status_code == 200 and not response.json()["candidates"][0]["enabled"]
+    assert "plot_01" in broker.plot_options("second")["maps"][0]["plots"]
+    with pytest.raises(HTTPException, match="disabled"):
+        runner.run_candidate("first", "seed", dry_run=True)
+    with pytest.raises(HTTPException, match="disabled"):
+        loops.start(1, ["first"], candidates={"first": ["seed"]})
+    broker.set_stage_plan("second", "seed", {}, map_id="Island", plot="plot_01")
+    assert client.put(url, json={"enabled": True}).status_code == 409
+    assert runner.load_project("first")["candidates"][0]["enabled"] is False
+    broker.set_candidate_enabled("second", "seed", False)
+    result = control_mcp.invoke("set_candidate_enabled", dict(name="first", cand="seed", enabled=True))
+    assert result["candidates"][0]["enabled"]
+    assert "plot_01" not in broker.plot_options("second")["maps"][0]["plots"]
+    restored = runner.load_project("first")["candidates"][0]
+    assert restored == dict(original, enabled=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        broker.set_candidate_enabled("first", "seed", False)
+        futures = [pool.submit(broker.set_candidate_enabled, project, "seed", True)
+                   for project in ("first", "second")]
+    assert sum(f.exception() is None for f in futures) == 1
+    assert next(f.exception() for f in futures if f.exception()).status_code == 409
+
+
+def test_disable_removes_only_waiting_turns_and_protects_active_runs(maps, monkeypatch):
+    from app import loops
+
+    monkeypatch.setattr(loops, "_state_file", maps / "loop.json")
+    monkeypatch.setattr(loops, "_active", True)
+    loops._save(dict(status="running", id="active", position=1, total=6, queue_size=2,
+                     queue=[["first", "seed"], ["second", "seed"]],
+                     active_runs=[dict(project="first", candidate="seed")]))
+    with pytest.raises(HTTPException, match="finish"):
+        broker.set_candidate_enabled("first", "seed", False)
+    broker.set_candidate_enabled("second", "seed", False)
+    state = loops._read()
+    assert state["queue"] == [["first", "seed"]] and state["total"] == 3
+    assert "deselected" not in state
+    broker.set_candidate_enabled("second", "seed", True)
+    assert loops._read() == state

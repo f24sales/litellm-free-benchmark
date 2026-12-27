@@ -142,9 +142,9 @@ def sets(name=None, cand=None):
             try:
                 result = latest(root, candidate["name"], config, candidate.get("stage"))
                 if result:
-                    result[0]["can_refresh"] = config.get("render_now") is True
+                    result[0]["can_refresh"] = candidate.get("enabled", True) and config.get("render_now") is True
                     yield result
-                elif config.get("render_now") is True:
+                elif candidate.get("enabled", True) and config.get("render_now") is True:
                     yield {"name": root.name, "cand": candidate["name"], "views": [], "can_refresh": True}, {}
             except (HTTPException, KeyError, TypeError, ValueError, OSError):
                 # A misconfigured project must not hide another project's gallery.

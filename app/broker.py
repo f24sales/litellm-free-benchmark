@@ -50,6 +50,43 @@ def create_plot(name, candidate):
         return runner.public_project(runner.load_project(name))
 
 
+def set_candidate_enabled(name, cand, enabled):
+    """Serialize release and reacquisition with candidate creation and dispatch."""
+    if type(enabled) is not bool:
+        raise HTTPException(400, "Expected a boolean enabled flag")
+    with loops._changed, runner._lock:
+        project = runner.load_project(name)
+        current = next((c for c in project["candidates"] if c["name"] == cand), None)
+        if current is None:
+            raise HTTPException(404, "Unknown project candidate")
+        if current.get("enabled", True) == enabled:
+            return runner.public_project(project)
+        pair = (name, cand)
+        state = loops._read() if loops._active else {}
+        if enabled:
+            runner.validate_assignment(project, current)
+        else:
+            direct = runner._running.get(cand)
+            busy = direct and direct.get("project") == name and direct["proc"].poll() is None
+            if busy or gallery_job._active == pair or any(
+                    (job["project"], job["candidate"]) == pair for job in state.get("active_runs", [])):
+                raise HTTPException(409, "Wait for the candidate to finish or cancel its run before disabling it")
+        source = runner.PROJECTS / name / "project.json"
+        if not source.exists():
+            source = runner.PROJECTS / f"{name}.json"
+        raw = json.loads(source.read_bytes())
+        row = next((c for c in raw["candidates"] if c["name"] == cand), None)
+        if row is None:
+            raise HTTPException(409, "This candidate is missing from the project definition")
+        row["enabled"] = enabled
+        plot_setup.write_json(source, raw)
+        if not enabled and any(tuple(item) == pair for item in state.get("queue", [])):
+            loops.remove_from_queue(state, pair)
+            loops._save(state)
+            loops._changed.notify_all()
+        return runner.public_project(runner.load_project(name))
+
+
 def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=(), map_id=None, plot=None):
     with loops._guard, runner._lock:
         project = runner.load_project(name)
@@ -59,6 +96,7 @@ def set_stage_plan(name, cand, stages, starting_stage=None, removed_stages=(), m
         env, _ = plot_setup.catalog(runner.ROOT, project, profiles[cand], cand)
         provider = env["PI_PROVIDER_ALIAS"].strip("\"'")
         current = next(c for c in project["candidates"] if c["name"] == cand)
+        runner.require_enabled(current)
         default = current["model"]
         plan = plot_setup.StagePlan(stages=stages).stages
         if any(row.platform == "vibe" for row in plan.values()) and not profiles[cand].get("vibe_image"):
@@ -147,6 +185,7 @@ ACTIONS = {
     "render_now": gallery_job.render_now, "render_status": gallery_job.status,
     "list_renderings": gallery.list_renderings, "get_rendering": gallery.get_rendering,
     "projectPrompt": project_prompt_settings,
+    "setCandidateEnabled": set_candidate_enabled,
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,
     "continueCompleted": loops.continue_completed, "changeMode": loops.change_mode, "cancel": loops.cancel, "settings": loops.settings,
     "loop": loops.start, "loopStatus": loops.status,

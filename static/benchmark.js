@@ -41,7 +41,7 @@ function assignedModel(candidate, stage = candidate.stage) {
 }
 function selection() {
   const entries = projects.map(p => [p.name, p.candidates
-    .filter(c => assignedModel(c) && !excluded.has(plotKey(p.name, c.name)) && !isDirect(p.name,c.name))
+    .filter(c => c.enabled !== false && assignedModel(c) && !excluded.has(plotKey(p.name, c.name)) && !isDirect(p.name,c.name))
     .map(c => c.name)]);
   return Object.fromEntries(entries.filter(([, names]) => names.length));
 }
@@ -272,7 +272,8 @@ async function addPlot(project) {
       let suggested = "";
       newLocation = locationPicker(el("new-location"), options.maps, null, plot => {
         if (!replacement.value || replacement.value === suggested) {
-          suggested = project.candidates.some(c => c.name === plot) ? "" : plot;
+          suggested = plot;
+          for (let n = 2; project.candidates.some(c => c.name === suggested); n++) suggested = plot + "_" + n;
           replacement.value = suggested;
         }
       });
@@ -309,10 +310,28 @@ form.onsubmit = async event => {
 };
 const planDialog = el("stage-plan");
 el("close-plan").onclick = () => planDialog.close();
+function updateCandidateSwitch(project, candidate, loop) {
+  const button = el("candidate-enabled");
+  const enabled = candidate.enabled !== false;
+  const occupied = !enabled && candidate.map_id && !project.maps?.some(m =>
+    m.id === candidate.map_id && m.plots.includes(candidate.plot));
+  const busy = [...(loop.active_runs || []), ...(loop.direct_runs || [])].some(job =>
+    job.project === project.name && job.candidate === candidate.name);
+  button.setAttribute("aria-checked", String(enabled));
+  button.disabled = !!(occupied || busy || button.dataset.saving);
+  el("enabled-note").textContent = busy ? "Finish or cancel the current run first." :
+    occupied ? "This plot is assigned to another candidate. Release it before enabling this candidate." :
+    enabled ? "Switch off to release the plot and remove queued turns. Settings and files are kept." :
+    "Disabled. Switch on to reclaim the plot. This will not start a run.";
+  el("stage-editor").hidden = !enabled;
+}
 function markStageRuns(loop) {
   const job = [...(loop.active_runs || []), ...(loop.direct_runs || [])].find(item => item.project === planDialog.dataset.project && item.candidate === planDialog.dataset.candidate);
   const status = job ? {...loop, ...job} : loop;
   if (!planDialog.open) return;
+  const project = projects.find(p => p.name === planDialog.dataset.project);
+  const candidate = project?.candidates.find(c => c.name === planDialog.dataset.candidate);
+  if (candidate) updateCandidateSwitch(project, candidate, loop);
   const executing = status.status === "running" && ["Running Pi", "Running Vibe", "Running Hermes"].includes(status.phase)
     && status.project === planDialog.dataset.project && status.candidate === planDialog.dataset.candidate;
   for (const field of el("stage-plan-rows").children) {
@@ -342,6 +361,26 @@ async function openStagePlan(project, candidate) {
   save.disabled = true;
   planDialog.showModal();
   const path = "/api/projects/" + encodeURIComponent(project.name);
+  const button = el("candidate-enabled");
+  el("enabled-error").textContent = "";
+  updateCandidateSwitch(project, candidate, state);
+  button.onclick = async () => {
+    const enabled = button.getAttribute("aria-checked") !== "true";
+    button.disabled = true;
+    button.dataset.saving = "true";
+    try {
+      await request(path + "/candidates/" + encodeURIComponent(candidate.name) + "/enabled", "PUT", {enabled});
+      planDialog.close();
+      await loadProjects();
+      render(state);
+    } catch (e) {
+      el("enabled-error").textContent = e.message;
+    } finally {
+      delete button.dataset.saving;
+      markStageRuns(state);
+    }
+  };
+  if (candidate.enabled === false) return;
   try {
     const {profiles, maps} = await request(path + "/plot-options");
     if (planDialog.dataset.project !== project.name || planDialog.dataset.candidate !== candidate.name) return;
@@ -511,7 +550,7 @@ function stageSelect(project,candidate) {
   for (const stage of candidate.planned_stages)
     select.add(new Option("Stage "+stage+(project.stages?.includes(stage) ? "" : " · prompt pending"),stage));
   select.value = String(candidate.stage);
-  select.disabled = !synced;
+  select.disabled = !synced || candidate.enabled === false;
   select.onchange = async () => {
     select.disabled = true;
     try {
@@ -521,7 +560,7 @@ function stageSelect(project,candidate) {
     } catch (error) {
       select.value = String(candidate.stage);
       el("selection-error").textContent = error.message;
-    } finally { select.disabled = !synced; }
+    } finally { select.disabled = !synced || candidate.enabled === false; }
   };
   return select;
 }
@@ -546,6 +585,13 @@ function syncLoopSelection(loop) {
   if (single) for (const key of enrolled) waiting.delete(key);
   for (const input of document.querySelectorAll(".plot-label input")) {
     const key = plotKey(input.dataset.project, input.value);
+    if (input.closest(".candidate-off")) {
+      pendingCandidates.delete(key);
+      waiting.delete(key);
+      input.checked = false;
+      input.disabled = true;
+      continue;
+    }
     const failure = paused.get(key);
     if (failure && dismissed.get(key) !== failure) {
       excluded.add(key);
@@ -598,7 +644,7 @@ async function loadProjects(latest) {
     }
     toggle.onclick = () => disclose(body.hidden);
     const summary = (p.maps || []).flatMap(map => {
-      const plots = p.candidates.filter(c => c.map_id === map.id).map(c => c.plot).sort();
+      const plots = p.candidates.filter(c => c.enabled !== false && c.map_id === map.id).map(c => c.plot).sort();
       if (!plots.length) return [];
       const numbers = plots.map(id => /^plot_(\d+)$/.exec(id)?.[1]);
       const contiguous = numbers.every((n, i) => n && Number(n) === Number(numbers[0]) + i);
@@ -636,7 +682,8 @@ async function loadProjects(latest) {
       const row = document.createElement("div"), label = document.createElement("label");
       const input = document.createElement("input"), text = document.createElement("span");
       const name = document.createElement("b"), model = document.createElement("small");
-      row.className = "plot-row"; label.className = "plot-label";
+      row.className = c.enabled === false ? "plot-row candidate-off" : "plot-row";
+      label.className = "plot-label";
       input.type = "checkbox"; input.value = c.name; input.dataset.project = p.name; input.checked = !excluded.has(plotKey(p.name,c.name));
       const map = p.maps?.find(m => m.id === c.map_id) || p.maps?.[0];
       name.textContent = map ? map.name + ": " + c.plot + (c.name === c.plot ? "" : " · " + c.name) : c.name;
@@ -655,7 +702,8 @@ async function loadProjects(latest) {
       direct.textContent = "Running separately · API";
       direct.hidden = true;
       text.append(dataStatus, paused, direct);
-      children.push(input); input.onchange = () => { choose(input,input.checked); remember(); refresh(); capacityControls(); plan(); };
+      if (c.enabled !== false) children.push(input);
+      input.onchange = () => { choose(input,input.checked); remember(); refresh(); capacityControls(); plan(); };
       label.append(input,text); row.append(label);
       if (p.stages?.length) row.append(stageSelect(p,c));
       const edit = document.createElement("button");
@@ -665,6 +713,12 @@ async function loadProjects(latest) {
       actions.className = "plot-actions";
       actions.dataset.galleryProject = p.name;
       actions.dataset.galleryCandidate = c.name;
+      if (c.enabled === false) {
+        const note = document.createElement("small");
+        note.className = "disabled-note";
+        note.textContent = "Disabled";
+        actions.append(note);
+      }
       actions.append(edit);
       row.append(actions);
       body.append(row);
@@ -1049,7 +1103,7 @@ function render(loop) {
     selectedMode = loop.mode;
   }
   state=loop; syncLoopSelection(loop); capacityControls(); const running=loop.status==="running", idle=s.status==="idle";
-  for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced;
+  for (const select of document.querySelectorAll(".stage-select")) select.disabled = !synced || !!select.closest(".candidate-off");
   const upgrading = projects.some(p => !Array.isArray(p.stages));
   el("rounds").min = running ? 0 : 1;
   if (!running && el("rounds").value === "0") el("rounds").value = 1;

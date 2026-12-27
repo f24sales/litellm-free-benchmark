@@ -56,6 +56,8 @@ def claims(projects):
     for project in projects:
         if project.get("maps"):
             for c in project.get("candidates", []):
+                if not c.get("enabled", True):
+                    continue
                 slot = location(project, c)
                 taken.setdefault(slot, []).append((project["name"], c["name"]))
     return taken

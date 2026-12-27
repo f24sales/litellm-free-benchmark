@@ -115,3 +115,41 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
   #sequence-option { flex-basis: 100%; }
   #sequence-option [role="tooltip"] { width: min(17rem, 76vw); }
 }
+
+/* Keep the settings button readable so disabled candidates can be restored. */
+.candidate-off .plot-label, .candidate-off .stage-select {
+  opacity: .21;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.disabled-note { color: var(--muted); align-self: center; }
+.candidate-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .8rem 1rem;
+  margin-bottom: 1rem;
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#enabled-note { display: block; color: var(--muted); }
+#candidate-enabled {
+  flex: 0 0 54px;
+  min-height: 44px;
+  padding: 0;
+  position: relative;
+  background: transparent;
+  border: 0;
+}
+#candidate-enabled::before, #candidate-enabled::after {
+  content: "";
+  position: absolute;
+  border-radius: 24px;
+}
+#candidate-enabled::before { inset: 8px 1px; background: var(--muted); }
+#candidate-enabled::after { top: 12px; left: 5px; width: 20px; height: 20px; background: var(--base); }
+#candidate-enabled[aria-checked=true]::before { background: var(--accent); }
+#candidate-enabled[aria-checked=true]::after { left: 29px; }
+#candidate-enabled:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

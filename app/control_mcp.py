@@ -49,6 +49,7 @@ CONTROLS = {
     "change_mode": (main.ModeIn, main.change_loop_mode, "Set continuation by loop ID. Use mode=loop, remaining=true, runs=0 to finish active runs without starting more."),
     "set_runtime": (main.RuntimeIn, main.runtime, "Preview parallelism or queue changes, then pass the preview as expected to apply."),
     "create_plot": (main.NewPlot, main.create_plot, "Create a candidate in project using map_id, plot and profile. Omit model to start with a blank stage 0."),
+    "set_candidate_enabled": (main.CandidateEnabled, main.set_candidate_enabled, "Disable a candidate and release its plot, or enable it if the plot is free."),
     "set_stage_plan": (main.StagePlan, main.set_stage_plan, "Update stage rows or assign an unused candidate with map_id and plot. Omitted stages are preserved unless removed."),
 }
 for operation, (model, _, description) in CONTROLS.items():
@@ -57,7 +58,7 @@ for operation, (model, _, description) in CONTROLS.items():
     if operation == "create_plot":
         schema["properties"]["project"] = TEXT
         schema["required"].append("project")
-    if operation == "set_stage_plan":
+    if operation in ("set_stage_plan", "set_candidate_enabled"):
         schema["properties"].update(TARGET)
         schema["required"].extend(TARGET)
     TOOLS.append(dict(name=operation, description=description, inputSchema=schema))
@@ -70,7 +71,7 @@ def invoke(name, args):
         target = {}
         if name == "create_plot":
             target = {"name": inputs.pop("project")}
-        if name == "set_stage_plan":
+        if name in ("set_stage_plan", "set_candidate_enabled"):
             target = {key: inputs.pop(key) for key in TARGET}
             if not all(isinstance(value, str) for value in target.values()):
                 raise ValueError("Invalid target")

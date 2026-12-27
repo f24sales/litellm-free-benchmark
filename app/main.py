@@ -92,6 +92,22 @@ class RuntimeIn(BaseModel):
 
 
 
+class CandidateEnabled(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = Field(strict=True)
+
+
+@api.put("/api/projects/{name}/candidates/{cand}/enabled", tags=["Projects"],
+         responses={200: {"model": api_docs.Project}, 409: {"description": "Candidate running or plot occupied"}})
+def set_candidate_enabled(name: str, cand: str, body: CandidateEnabled):
+    """Release the plot and drop pending turns, or reclaim the original map and plot.
+
+    Disabled candidates keep their ID, workspace and stage plan. Re-enabling does
+    not queue a run. Another active candidate holding the plot prevents reactivation.
+    """
+    return call("setCandidateEnabled", name=name, cand=cand, enabled=body.enabled)
+
+
 class StageIn(BaseModel):
     stage: int = Field(strict=True, ge=0)
 

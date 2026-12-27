@@ -74,6 +74,7 @@ class PlotOptions(Message):
 
 
 class Candidate(Message):
+    enabled: bool = Field(default=True, description="Disabled candidates retain their settings but release the plot and cannot run.")
     map_id: str | None = None
     name: str
     plot: str
