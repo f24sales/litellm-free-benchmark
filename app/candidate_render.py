@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 from . import project_prompt
@@ -105,9 +106,12 @@ def read_tasks(project, stage):
     if type(tasks["before_agent"].get("isolate_stage", False)) is not bool:
         raise ValueError("Expected a boolean for before_agent.isolate_stage")
     for section, key in (("before_agent", "load_scene"), ("before_agent", "blender_mcp_quadlet"),
-                         ("before_agent", "base_with_previous"), ("after_agent", "audit_scene")):
+                         ("before_agent", "prepare_previous"), ("before_agent", "base_with_previous"),
+                         ("after_agent", "audit_scene")):
         if type(tasks[section].get(key, False)) is not bool:
             raise ValueError(f"Expected a boolean for {section}.{key}")
+    if tasks["before_agent"].get("prepare_previous") and not tasks["before_agent"]["render_previous"]:
+        raise ValueError("prepare_previous requires render_previous")
     scene = tasks["before_agent"].get("base_scene")
     if scene is not None and (not isinstance(scene, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+[.]blend", scene)):
         raise ValueError("Invalid base scene filename")
@@ -187,6 +191,7 @@ class RenderPass:
     audit_scene: bool = False
     blender_mcp_quadlet: bool = False
     mcp_client: bool = False
+    agent_input: Path | None = None
 
     def open_scene(self, podman, container, delivery=None):
         # The in-container API accepts workspace scripts only. Its execution
@@ -217,10 +222,10 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
         if result.returncode:
             if not delivery:
                 raise DeliveryError("Unable to load the selected Blender scene.", phase="Load scene")
-            raise DeliveryError("Scene audit failed. Check the survey plate and template geometry.")
+            raise DeliveryError("Scene audit failed. Check the project geometry requirements.")
 
 
-    def prepare_review(self, args, runtime, project, candidate, relative):
+    def prepare_review(self, args, runtime, project, candidate, relative, *, prepare_previous=False):
         source = previous_build(project, candidate, relative, self.before)
         if not source:
             print(f"No prior build for {self.plot}; skipping preview.", flush=True)
@@ -231,6 +236,11 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
         staging.mkdir(mode=0o700)
         blend, audit, record = source
         self.previous = (blend, record)
+        if prepare_previous:
+            # The preview runs before the agent. Only a per-run copy is ever mounted.
+            self.agent_input = runtime / "previous.blend"
+            shutil.copyfile(blend, self.agent_input)
+            blend = self.agent_input
         print(f"Preparing {self.plot} review from {blend.name}", flush=True)
         args[-1:-1] = [
             "-v", f"{blend}:/instructions/previous.blend:ro",
@@ -242,9 +252,19 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
     def preview(self, podman, container):
         if self.review is None:
             return 0
-        code = self.blender(podman, container, "/instructions/previous.blend", "--preview")
+        options = ["--preview"]
+        if self.agent_input:
+            options.append("--prepare-input")
+        code = self.blender(podman, container, "/instructions/previous.blend", *options)
         if code:
             return code
+        if self.agent_input:
+            prepared = self.review.parent / "preview" / "prepared.blend"
+            if prepared.is_symlink() or not prepared.is_file() or not prepared.stat().st_size:
+                raise DeliveryError("Missing prepared scene.", phase="Preview")
+            # Preserve the inode already bound read-only inside the container.
+            shutil.copyfile(prepared, self.agent_input)
+            prepared.unlink()
         # The host publishes the images into the read-only mount before the
         # agent starts. Neither directory is part of the workspace or Git.
         for view in self.views:
@@ -396,7 +416,8 @@ def prepare_render(args, runtime, owner, argv=None):
         project, _, candidate = owner.partition("/")
         if project != guide.parent.name:
             raise ValueError("Candidate and instruction projects differ")
-        job.prepare_review(args, runtime, guide.parent, safe_id(candidate), relative)
+        job.prepare_review(args, runtime, guide.parent, safe_id(candidate), relative,
+                           prepare_previous=tasks["before_agent"].get("prepare_previous", False))
     scene = base_input(guide.parent, mounts["/data"], tasks, previous=bool(job.previous))
     if scene:
         args[-1:-1] = ["-v", f"{scene}:/instructions/base.blend:ro"]

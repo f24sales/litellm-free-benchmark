@@ -291,6 +291,27 @@ def test_previous_build_can_use_separate_read_only_base(tmp_path):
         assert b"/instructions/previous.blend" in run.call_args.kwargs["input"]
 
 
+    before["prepare_previous"] = True
+    (files / "old.blend").write_bytes(b"archived")
+    path.write_text(json.dumps(tasks))
+    job = prepare_render(args, tmp_path, "project/plot_09")
+    assert f"{tmp_path}/previous.blend:/instructions/previous.blend:ro" in args
+    assert job.agent_input.read_bytes() == b"archived"
+    inode = job.agent_input.stat().st_ino
+    with patch("app.candidate_render.subprocess.run") as preview, patch("app.candidate_render.publish_pass"):
+        preview.return_value.returncode = 0
+        with pytest.raises(DeliveryError, match="Missing prepared scene"):
+            job.preview("podman", "test")
+        assert preview.call_args.args[0][-1] == "--prepare-input"
+        for name in VIEWS:
+            (tmp_path / "preview" / (name + ".png")).write_bytes(b"image")
+        (tmp_path / "preview/prepared.blend").write_bytes(b"clean")
+        assert job.preview("podman", "test") == 0
+    assert job.agent_input.stat().st_ino == inode
+    assert job.agent_input.read_bytes() == b"clean"
+    assert (files / "old.blend").read_bytes() == b"archived"
+
+
 def test_delivery_stem_reserves_legacy_and_partial_passes():
     from app.candidate_render import next_delivery_stem
     assert next_delivery_stem('stage1.txt', '2026.12', [

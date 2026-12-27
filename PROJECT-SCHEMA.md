@@ -236,3 +236,12 @@ candidate. This releases its map and plot across all projects, removes future
 turns, and keeps its workspace, stage plan, and saved renders. Finish or cancel
 an active run first. Enabling requires the original plot to be free and does
 not queue a run. A conflicting run or reservation returns HTTP 409.
+
+### Preparing an earlier scene for the next agent
+
+Set `before_agent.prepare_previous` to true with `render_previous` to give the
+agent a prepared, read-only copy of the previous build. The project renderer
+receives `--preview --prepare-input` and must write a nonempty
+`/run/benchmark-preview/prepared.blend` before adding any review cameras or
+lights. The runner updates the temporary bind mount before loading the scene
+or starting the agent. Archived deliveries stay unchanged.
