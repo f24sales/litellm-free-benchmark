@@ -110,3 +110,8 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 .location-picker label { display:grid; gap:.3rem; min-width:0; }
 .location-picker select { min-width:0; width:100%; min-height:44px; }
 .project-actions small { color:var(--muted); align-self:center; margin-right:auto; }
+
+@media (max-width: 480px) {
+  #sequence-option { flex-basis: 100%; }
+  #sequence-option [role="tooltip"] { width: min(17rem, 76vw); }
+}
