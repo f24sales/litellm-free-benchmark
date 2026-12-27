@@ -262,7 +262,13 @@ def change_loop_mode(body: ModeIn):
     return call("changeMode", **body.model_dump())
 
 
+class StageRange(BaseModel):
+    first: int = Field(strict=True, ge=0)
+    last: int = Field(strict=True, ge=0)
+
+
 class LoopIn(BaseModel):
+    stage_range: StageRange | None = Field(None, description="Inclusive first and last stage for each candidate. Loop mode only. Overrides runs.")
     mode: Literal["loop", "once", "infinite"] = "loop"
     scheme: bool = False
     runs: int = 1
@@ -324,7 +330,12 @@ def loop(body: LoopIn):
             mode_handoff.reconcile()
         except HTTPException as error:
             raise HTTPException(409, "The selected continuation is being applied") from error
-    return call("loop", **({"mode": body.mode} if body.mode != "loop" else {}), **({"scheme": True} if body.scheme else {}), runs=body.runs, commit=body.commit, projects=body.projects, candidates=body.candidates)
+    options = body.model_dump(exclude_none=True)
+    if body.mode == "loop":
+        options.pop("mode")
+    if not body.scheme:
+        options.pop("scheme")
+    return call("loop", **options)
 
 
 @api.post("/api/projects/{name}/render", tags=["Runs"])

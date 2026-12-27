@@ -117,9 +117,27 @@ el("close-prompt").onclick = () => promptDialog.close();
 let selectedMode = "loop", savingMode = false;
 function plan() {
   const n = Object.values(selection()).reduce((a,names)=>a+names.length,0);
-  const rounds=el("rounds").valueAsNumber, valid=selectedMode !== "loop" || (Number.isInteger(rounds)&&rounds>=1&&rounds<=100);
+  const active = state.status === "running";
+  const span = active ? state.stage_range : null;
+  if (span) {
+    el("first-stage").value = span.first;
+    el("last-stage").value = span.last;
+  }
+  const sequence = active ? !!span : selectedMode === "loop" && el("sequence").checked;
+  el("sequence-option").hidden = selectedMode !== "loop" || active;
+  for (const edge of ["first", "last"]) {
+    el(edge+"-control").hidden = !sequence;
+    el(edge+"-stage").disabled = active || !sequence;
+  }
+  const first = el("first-stage").valueAsNumber, last = el("last-stage").valueAsNumber;
+  const rounds = sequence ? last-first+1 : el("rounds").valueAsNumber;
+  const valid = selectedMode !== "loop" || (Number.isInteger(rounds) && rounds >= 1 && rounds <= 100 &&
+    (!sequence || (Number.isInteger(first) && first >= 0 && last <= 99)));
   const total=selectedMode === "once" ? n : n*rounds;
   el("plan").textContent = n && valid ? total+" candidate run"+(total===1?"":"s")+", with a private Git commit after each successful run." : "Select a plot and enter 1 to 100 rounds.";
+  if (sequence) el("plan").textContent = valid && n
+    ? total+" runs · Each plot advances from stage "+first+" to "+last+" on successive turns."
+    : "Select plots and a valid ascending stage range.";
   if (selectedMode === "infinite" && n) el("plan").textContent = "Repeat the selected candidates until stopped.";
   const running = state.status === "running";
   el("mode-help").hidden = !running;
@@ -130,14 +148,14 @@ function plan() {
   el("finish-active").hidden = !running || !state.mode;
   el("finish-active").disabled = finishing || savingMode || !synced || !!state.cancelling;
   el("plan").hidden = running;
-  el("turns-control").hidden = selectedMode !== "loop";
-  el("rounds").disabled = selectedMode !== "loop" || savingMode;
+  el("turns-control").hidden = sequence || selectedMode !== "loop";
+  el("rounds").disabled = sequence || selectedMode !== "loop" || savingMode;
   el("wheel").hidden = !running && !submitting;
   el("start-label").textContent = submitting ? "Starting…" : running ? "Running…" : "Start";
   el("cancel-loop").hidden = !running;
   for (const radio of document.querySelectorAll(".run-modes input")) {
     radio.checked = radio.value === selectedMode;
-    radio.disabled = !synced || submitting || savingMode || (running && (!state.mode || !!state.cancelling));
+    radio.disabled = !!span || !synced || submitting || savingMode || (running && (!state.mode || !!state.cancelling));
   }
   el("start").disabled=!projects.every(p=>Array.isArray(p.stages)) || !synced || submitting || state.status==="running" || !n || !valid;
 }
@@ -910,7 +928,7 @@ function render(loop) {
   if (upgrading && synced) el("network").textContent = "Runner update pending. Controls will be available after this loop.";
   el("cancel-loop").disabled = loop.cancelling === "loop";
   el("wheel").hidden=!(running||submitting);
-  el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with cancelled candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
+  el("phase").textContent=({idle:"Ready",succeeded:"Loop completed",failed:"Loop failed",cancelled:"Loop cancelled",finished_with_skips:"Finished with skipped candidates",interrupted:"Loop interrupted"})[s.status] || s.phase || "Connecting…";
   const agentFinished = s.status === "running" && ["Collecting output", "Publishing to GitHub"].includes(s.phase);
   if (agentFinished) el("phase").textContent = "✅ " + (s.platform === "vibe" ? "Vibe" : "Pi") + " finished";
   if (s.cancelling) el("phase").textContent = "Cancelling " + s.cancelling + "…";
@@ -996,12 +1014,16 @@ el("loop-form").addEventListener("submit",async e=>{
   e.preventDefault();if(el("start").disabled)return;
   submitting=true;revision++;plan();el("selection-error").textContent="";el("phase").textContent="Submitting…";el("wheel").hidden=false;
   try {const candidates=selection(), names=Object.keys(candidates);
-    render(await request("/api/loop","POST",{projects:names,candidates,mode:selectedMode,runs:selectedMode === "loop" ? el("rounds").valueAsNumber : 1,scheme:el("scheme").checked,commit:true}));
+    const sequence = selectedMode === "loop" && el("sequence").checked;
+    const stage_range = sequence ? {first:el("first-stage").valueAsNumber,last:el("last-stage").valueAsNumber} : undefined;
+    render(await request("/api/loop","POST",{projects:names,candidates,mode:selectedMode,stage_range,
+      runs:sequence ? stage_range.last-stage_range.first+1 : selectedMode === "loop" ? el("rounds").valueAsNumber : 1,
+      scheme:el("scheme").checked,commit:true}));
 }
   catch(err){el("selection-error").textContent=err.message; synced=false;}
   finally{submitting=false;revision++;render(state);}
 });
-el("rounds").addEventListener("input",plan);
+for (const id of ["rounds","sequence","first-stage","last-stage"]) el(id).addEventListener("input",plan);
 let savedCapacity = null, capacityPending = false, draftTarget = null, capacityLoop;
 function activeRunCount() {
   return state.active_runs?.length ?? (state.candidate ? 1 : 0);

@@ -110,6 +110,8 @@ def change_mode(loop_id, mode, runs, remaining=False):
         if (not _active or state.get("id") != loop_id or state["status"] != "running"
                 or _cancel_loop or state.get("queue_size") == 0):
             raise HTTPException(409, "Loop is no longer available")
+        if state.get("stage_range") and not (remaining and mode == "loop" and runs == 0):
+            raise HTTPException(409, "Finish the active stage sequence before changing modes")
         if remaining and mode == "loop" and type(runs) is int and runs == 0:
             # The cursor counts dispatched slots, including every active worker.
             # Freeze it under the scheduler lock without interrupting publication.
@@ -163,7 +165,13 @@ def set_mode(state, mode, runs):
         state["total"] = runs * state["queue_size"]
 
 
-def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop"):
+def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop", stage_range=None):
+    if stage_range is not None:
+        first, last = stage_range.get("first"), stage_range.get("last")
+        if (mode != "loop" or type(first) is not int or type(last) is not int
+                or not 0 <= first <= last or last - first >= 100):
+            raise HTTPException(400, "Choose an ascending range of up to 100 stages in Loop mode")
+        runs = last - first + 1
     global _active, _cancel_loop
     if type(runs) is not int or not 1 <= runs <= 100 or not isinstance(projects, list) or not projects:
         raise HTTPException(400, "Select a project and 1 to 100 rounds")
@@ -189,7 +197,13 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
                 wanted = set(selection)
             for candidate in project["candidates"]:
                 if candidate["name"] in wanted:
-                    if project.get("stages_dir"):
+                    if stage_range:
+                        files = runner.stage_files(project)
+                        for level in range(first, last + 1):
+                            if (level in candidate.get("excluded_stages", []) or level not in files
+                                    or not files[level].read_text().strip()):
+                                raise HTTPException(409, f"{name}/{candidate['name']} needs an enabled stage{level}.txt")
+                    elif project.get("stages_dir"):
                         level = candidate.get("stage")
                         prompt = runner.stage_files(project).get(level)
                         if prompt is None or not prompt.read_text().strip():
@@ -201,6 +215,8 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
         state = dict(id=uuid4().hex, status="running", started=now(), phase="Queued",
                      scheme=scheme, completed=0, total=runs * len(queue), rounds=runs, recent=[])
         state["durable"] = durable
+        if stage_range:
+            state["stage_range"] = stage_range
         state["queue_size"] = len(queue)
         state["queue"] = queue
         state["deselected"] = deselected
@@ -254,6 +270,13 @@ def withdraw(state, job):
     offset = state["position"] % len(rotation) if rotation else 0
     state["queue"] = rotation[-offset:] + rotation[:-offset] if offset else rotation
     state["queue_size"] = len(rotation)
+    if state["total"] is not None:
+        # Only remove the failed plot's unissued slots. An active peer may
+        # already have started the next round by the time this failure arrives.
+        left = max(0, state["total"] - state["position"])
+        cycles, tail = divmod(left, len(queue))
+        order = queue[cursor:] + queue[:cursor]
+        state["total"] -= cycles + sum(tuple(pair) == target for pair in order[:tail])
     state.setdefault("deselected", []).append(dict(project=target[0], candidate=target[1],
                                                    event=f"{state['id']}:{job['slot']}"))
 
@@ -318,6 +341,8 @@ def capacity(maximum, preview=False, expected=None, additions=(), loop_id=None, 
         state = _read()
         running = state["status"] == "running" and _active
         current = parallel_limit(state) if running else runner.runtime()["max_containers"]
+        if running and state.get("stage_range") and (waiting is not None or additions):
+            raise HTTPException(409, "Stage sequences use a fixed selection")
         if waiting is not None:
             if (not running or state["id"] != loop_id or _cancel_loop or state.get("failure")
                     or additions):
@@ -452,6 +477,13 @@ def _execute(state, candidates, position=0, recovered=None):
             candidate = next((c for c in project["candidates"] if c["name"] == cand), None)
             if candidate is None:
                 raise HTTPException(409, f"Candidate {name}/{cand} is no longer configured")
+            if span := state.get("stage_range"):
+                project = copy.deepcopy(project)
+                candidate = next(c for c in project["candidates"] if c["name"] == cand)
+                level = span["first"] + job["round"] - 1
+                if level > span["last"] or level in candidate.get("excluded_stages", []):
+                    raise HTTPException(409, "Scheduled stage is no longer available")
+                candidate["stage"] = level
             if oneshot.enabled(project):
                 with _changed:
                     if _cancel_loop:
@@ -560,13 +592,12 @@ def _execute(state, candidates, position=0, recovered=None):
                         state["recent"] = (state["recent"] + [entry_to_commit])[-10:]
                 _cancelled_logs.discard(job.get("log_url"))
                 del active[job["slot"]]
-                infinite = (reason is not None or cancelled) and _read().get("mode") == "infinite"
-                remove = infinite and not _cancel_loop
-                if reason is not None and not infinite:
-                    failure = failure or reason
-                    state["failure"] = failure
+                remove = not _cancel_loop and (reason is not None or
+                    (cancelled and (_read().get("mode") == "infinite" or "stage_range" in state)))
+                if reason is not None:
+                    state["skipped"] = state.get("skipped", 0) + 1
                 persist(withdrawn=job if remove else None)
-                if remove and not state["queue"]:
+                if remove and not state["queue"] and (not state["completed"] or state["total"] is None):
                     failure = reason or "No candidates remain in this loop."
                 _changed.notify_all()
 
@@ -596,7 +627,7 @@ def _execute(state, candidates, position=0, recovered=None):
                         break
                 persist()
                 if not active:
-                    if not failure and not _cancel_loop and (state["total"] is None or state["position"] < state["total"]):
+                    if state["queue"] and not failure and not _cancel_loop and (state["total"] is None or state["position"] < state["total"]):
                         _changed.wait(timeout=1)
                         continue
                     break

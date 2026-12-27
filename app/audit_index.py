@@ -6,7 +6,14 @@ import time
 
 from . import audit
 
-HTTP = re.compile(r'([45]\d{2}) "Upstream rejected request"')
+# Pi prints the status and the sanitized Citadel error as a quoted string.
+# Match complete messages only. Raw logs can contain credentials.
+HTTP_REASONS = (
+    "Upstream rejected request", "Insufficient funds", "Free tier limit reached",
+    "Rate limit reached", "Context length exceeded", "Invalid image format",
+    "Missing upstream stream", "No healthy deployments",
+)
+HTTP = re.compile(r'([45]\d{2}) "(' + "|".join(map(re.escape, HTTP_REASONS)) + ')"')
 VIEW = re.compile(r"Rendering [\w-]+ / ([a-zA-Z0-9_-]{1,48})")
 SAFE_ID = re.compile(r"[a-zA-Z0-9_.:/@+~-]{1,180}")
 ERRORS = {
@@ -34,9 +41,12 @@ def diagnostic(line):
         r"^Error: API error occurred: Status ([45]\d\d)\b", line
     ):
         code = int(match[1])
+        reason = match[2] if match.re is HTTP else "Upstream rejected request"
+        if reason == "Upstream rejected request" and code == 429:
+            reason = "Rate limit reached"
         return (
             "http",
-            f"HTTP {code} · " + ("Rate limit reached" if code == 429 else "Upstream rejected request"),
+            f"HTTP {code} · {reason}",
             "failed",
             {"http_code": code},
         )

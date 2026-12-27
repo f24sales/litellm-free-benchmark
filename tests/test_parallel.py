@@ -201,3 +201,40 @@ def test_infinite_stops_when_every_candidate_fails(tmp_path):
         assert state["status"] == "failed"
         assert state["queue"] == [] and state["position"] == 1
         assert state["detail"] == "Test failure"
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_failure_withdraws_only_that_plot_and_advances_each_survivor(tmp_path, limit):
+    project = dict(name="demo", roots={"workspace": str(tmp_path)}, stages_dir="stages",
+                   candidates=[dict(name=name, model=name, stage=4, workspace=str(tmp_path / name))
+                               for name in ("broken", "one", "two")])
+    prompts = {n: tmp_path / f"stage{n}.txt" for n in range(1, 4)}
+    for path in prompts.values():
+        path.write_text("Build")
+    calls = []
+
+    def launch(name, cand, project_snapshot, **kwargs):
+        level = next(row["stage"] for row in project_snapshot["candidates"] if row["name"] == cand)
+        calls.append((cand, level))
+        proc = Mock()
+        proc.wait.return_value = int(cand == "broken")
+        return dict(started=loops.now(), log=f"{cand}-{level}.log", stage=f"stage{level}.txt"), proc
+
+    with patch.object(loops, "_state_file", tmp_path / "loop.json"), \
+         patch.object(loops.runner, "load_project", return_value=project), \
+         patch.object(loops.runner, "runtime", return_value={"max_containers": limit}), \
+         patch.object(loops.runner, "stage_files", return_value=prompts), \
+         patch.object(loops.runner, "start_candidate", side_effect=launch), \
+         patch.object(loops.results, "private_repo"), patch.object(loops.results, "inventory"), \
+         patch.object(loops.results, "snapshot", return_value=("out", 1)), \
+         patch.object(loops.results, "publish_snapshot", return_value="abc"):
+        loops.start(1, ["demo"], stage_range={"first": 1, "last": 3})
+        with loops._changed:
+            assert loops._changed.wait_for(lambda: not loops._active, timeout=5)
+        state = loops.status()
+        assert state["status"] == "finished_with_skips"
+        assert state["total"] == 7 and state["completed"] == 6
+        assert [row["candidate"] for row in state["deselected"]] == ["broken"]
+        for name in ("one", "two"):
+            assert [s for c, s in calls if c == name] == [1, 2, 3]
+        assert all(row["stage"] == 4 for row in project["candidates"])

@@ -144,6 +144,9 @@ def model_error(log):
             continue
         if entry[0] == "http":
             status = entry[3]["http_code"]
+            reason = entry[1].partition(" · ")[2]
+            if reason not in ("Upstream rejected request", "Rate limit reached"):
+                return f"{reason} (HTTP {status})."
             return ("Model request rate-limited (HTTP 429)." if status == 429
                     else f"Model request rejected (HTTP {status}).")
         if entry[0] == "error" and entry[1] != "Python exception":

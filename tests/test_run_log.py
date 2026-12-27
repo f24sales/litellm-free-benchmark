@@ -24,3 +24,11 @@ class RunLogTests(unittest.TestCase):
             self.assertIn("429", runner.model_error(log))
             with self.assertRaises(HTTPException):
                 runner.run_log("../elsewhere.log")
+
+
+def test_chat_diagnostics_never_include_untrusted_suffixes():
+    from app.audit_index import diagnostic
+    assert diagnostic('402 "Insufficient funds"')[1] == "HTTP 402 · Insufficient funds"
+    assert diagnostic('429 "Free tier limit reached"')[1] == "HTTP 429 · Free tier limit reached"
+    assert diagnostic('502 "Missing upstream stream"')[1] == "HTTP 502 · Missing upstream stream"
+    assert diagnostic('402 "Insufficient funds: private"') is None

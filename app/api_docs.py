@@ -81,6 +81,7 @@ class ProjectPrompt(Message):
 
 
 class LoopState(Message):
+    stage_range: dict[str, int] | None = None
     status: str
     id: str | None = None
     phase: str | None = None

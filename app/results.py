@@ -85,6 +85,39 @@ def publish_run_commits(repo, tip, remote):
     raise HTTPException(409, "Private main kept advancing. The run commit is saved locally for retry.")
 
 
+def adopt_matching_project(repo, tip, latest, name):
+    """Advance a single already-applied project change without writing the working tree."""
+    if not name or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+        return False
+    path = f"projects/{name}/project.json"
+    target = repo / path
+    if not target.is_file() or target.resolve() != target:
+        return False
+    def read(*args):
+        return git(repo, *args, error="Cannot compare private project settings")
+
+    # Never disturb staged work, unrelated changes from upstream or a divergent branch.
+    if (read("diff", "--cached", "--name-only") or read("merge-base", tip, latest) != tip
+            or read("diff", "--name-status", tip, latest) != f"M\t{path}"):
+        return False
+    try:
+        old, new = (json.loads(read("show", f"{ref}:{path}")) for ref in (tip, latest))
+        live = json.loads(target.read_bytes())
+    except (OSError, ValueError):
+        return False
+    if not all(isinstance(item, dict) for item in (old, new, live)):
+        return False
+    # Compare complete changed sections. Never infer a partial match inside a candidate list.
+    for key in old.keys() | new.keys():
+        if old.get(key) == new.get(key) and (key in old) == (key in new):
+            continue
+        if key not in new or key not in live or json.dumps(live[key], sort_keys=True) != json.dumps(new[key], sort_keys=True):
+            return False
+    read("update-ref", "refs/heads/main", latest, tip)
+    read("restore", "--staged", "--source=" + latest, "--", path)
+    return True
+
+
 def private_repo(project, *, sync=True):
     repo = Path(project["roots"]["git"]).resolve(strict=True)
     remote = git(repo, "remote", "get-url", "--push", "origin", error="Private Git remote unavailable")
@@ -103,7 +136,11 @@ def private_repo(project, *, sync=True):
         return repo
     tip = git(repo, "rev-parse", "HEAD", error="Cannot identify local private main")
     latest = publish_run_commits(repo, tip, remote_main(repo))
-    git(repo, "merge", "--ff-only", latest, error="Cannot update private checkout without changing local edits")
+    try:
+        git(repo, "merge", "--ff-only", latest, error="Cannot update private checkout without changing local edits")
+    except HTTPException:
+        if not adopt_matching_project(repo, tip, latest, project.get("name")):
+            raise
     return repo
 
 
