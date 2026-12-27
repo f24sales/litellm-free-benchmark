@@ -269,6 +269,7 @@ def test_previous_build_can_use_separate_read_only_base(tmp_path):
         return job, mounts
 
     before = tasks["before_agent"]
+    before["load_scene"] = True
     before["base_with_previous"] = True
     with pytest.raises(ValueError, match="requires a base scene"):
         prepare()

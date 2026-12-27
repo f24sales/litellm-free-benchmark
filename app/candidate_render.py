@@ -403,7 +403,7 @@ def prepare_render(args, runtime, owner, argv=None):
     job.blender_mcp_quadlet = tasks["before_agent"].get("blender_mcp_quadlet", False)
     if job.blender_mcp_quadlet and not job.load_scene:
         raise ValueError("Blender MCP requires scene loading")
-    if job.load_scene and not (base or job.previous):
+    if job.load_scene and not (scene or job.previous):
         raise ValueError("Scene loading requires a previous delivery or base scene")
     if tasks["before_agent"].get("isolate_stage"):
         isolate_stage(args, runtime, mounts, stage)
