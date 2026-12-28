@@ -238,6 +238,8 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
         self.previous = (blend, record)
         if prepare_previous:
             # The preview runs before the agent. Only a per-run copy is ever mounted.
+            # Keep the Blender service's fixed snapshot, plot, --preview contract.
+            (staging / "prepare-input").mkdir(mode=0o700)
             self.agent_input = runtime / "previous.blend"
             shutil.copyfile(blend, self.agent_input)
             blend = self.agent_input
@@ -252,15 +254,12 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
     def preview(self, podman, container):
         if self.review is None:
             return 0
-        options = ["--preview"]
-        if self.agent_input:
-            options.append("--prepare-input")
-        code = self.blender(podman, container, "/instructions/previous.blend", *options)
+        code = self.blender(podman, container, "/instructions/previous.blend", "--preview")
         if code:
             return code
         if self.agent_input:
-            prepared = self.review.parent / "preview" / "prepared.blend"
-            if prepared.is_symlink() or not prepared.is_file() or not prepared.stat().st_size:
+            prepared = self.review.parent / "preview" / "prepare-input" / "prepared.blend"
+            if prepared.resolve() != prepared or not prepared.is_file() or not prepared.stat().st_size:
                 raise DeliveryError("Missing prepared scene.", phase="Preview")
             # Preserve the inode already bound read-only inside the container.
             shutil.copyfile(prepared, self.agent_input)

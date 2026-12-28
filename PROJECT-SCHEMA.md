@@ -241,7 +241,8 @@ not queue a run. A conflicting run or reservation returns HTTP 409.
 
 Set `before_agent.prepare_previous` to true with `render_previous` to give the
 agent a prepared, read-only copy of the previous build. The project renderer
-receives `--preview --prepare-input` and must write a nonempty
-`/run/benchmark-preview/prepared.blend` before adding any review cameras or
+receives the standard `--preview` arguments. When the runner provides the
+`/run/benchmark-preview/prepare-input/` directory, the renderer must write a
+nonempty `prepared.blend` there before adding any review cameras or
 lights. The runner updates the temporary bind mount before loading the scene
 or starting the agent. Archived deliveries stay unchanged.

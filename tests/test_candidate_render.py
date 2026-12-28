@@ -302,10 +302,12 @@ def test_previous_build_can_use_separate_read_only_base(tmp_path):
         preview.return_value.returncode = 0
         with pytest.raises(DeliveryError, match="Missing prepared scene"):
             job.preview("podman", "test")
-        assert preview.call_args.args[0][-1] == "--prepare-input"
+        args = preview.call_args.args[0]
+        assert args[args.index("--") + 1:] == ["/instructions/previous.blend", "plot_09", "--preview"]
+        assert (tmp_path / "preview/prepare-input").is_dir()
         for name in VIEWS:
             (tmp_path / "preview" / (name + ".png")).write_bytes(b"image")
-        (tmp_path / "preview/prepared.blend").write_bytes(b"clean")
+        (tmp_path / "preview/prepare-input/prepared.blend").write_bytes(b"clean")
         assert job.preview("podman", "test") == 0
     assert job.agent_input.stat().st_ino == inode
     assert job.agent_input.read_bytes() == b"clean"
