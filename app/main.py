@@ -203,13 +203,15 @@ def set_stage_plan(name: str, cand: str, body: StagePlan):
 
 @api.get("/api/projects/{name}/checker", tags=["Projects"], responses={200: {"model": checker_config.Settings}})
 def get_checker(name: str):
-    """Read project defaults, stage and candidate overrides, and the current revision. Disabled by default."""
+    """Read the policy, revision and available runner profiles with verified vision models.
+    Use a matching profile, platform, access and model from choices. Disabled by default."""
     return call("checker", name=name)
 
 
 @api.put("/api/projects/{name}/checker", tags=["Projects"], responses={200: {"model": checker_config.Settings}})
 def put_checker(name: str, body: checker_config.Edit):
     """Replace the policy for future launches using the GET revision as expected. Conflicts return 409.
+    The judge makes a fresh request with the selected access. A tie or split vote rejects the build.
     Precedence increases from project to stage to candidate to candidate stage. Use numeric stage keys.
     """
     return call("checker", name=name, expected=body.expected, config=body.config.public())

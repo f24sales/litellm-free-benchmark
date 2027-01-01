@@ -99,16 +99,29 @@
 <button type="button" class="secondary" id="close-checker" aria-label="Close">×</button></div>
 <fieldset id="checker-fields" disabled>
 <label><input id="checker-enabled" type="checkbox" role="switch"> Check builds before publishing</label>
-<p>Choose stages manually. The first building needs a structural check only.</p>
+<p class="muted">Stage 0 and the first build skip the visual vote. Stages advance manually.</p>
+<h3>Judge</h3>
 <div class="checker-grid">
-<label>Vision model<input id="checker-model" maxlength="180" placeholder="LiteLLM model ID"></label>
-<label>Thinking<select id="checker-thinking"><option value="">Model default</option><option>none</option><option>low</option><option>medium</option><option>high</option></select></label>
-<label>Comparisons<select id="checker-rounds"><option value="1">One</option><option value="2">Two · swap A and B</option></select></label>
+<label>Agent profile<select id="checker-platform"></select></label>
+<label>Access<select id="checker-access"></select></label>
+<label>Model<select id="checker-model"></select></label>
+<label>Thinking<select id="checker-thinking"></select></label>
+</div>
+<p class="muted" id="checker-availability" role="status"></p>
+<h3>How to choose</h3>
+<div class="checker-grid">
+<label>Decision<select id="checker-decision"><option value="strict">No important regressions</option><option value="stage_priority">Prioritize stage progress</option></select></label>
+<label>Comparisons<select id="checker-rounds"><option value="1">One blind vote</option><option value="2">Two votes · swap A and B</option></select></label>
+</div>
+<p class="muted" id="checker-rule"></p>
+<label><input id="checker-include" type="checkbox" checked> Send the stage prompt as reference</label>
+<label>Additional judge instructions (optional)<textarea id="checker-instructions" rows="2" maxlength="4000" placeholder="For example, focus on roof alignment and window spacing."></textarea></label>
+<details><summary>Stage criteria</summary><div id="checker-criteria"></div></details>
+<div class="checker-grid">
 <label>Timeout in seconds<input id="checker-timeout_seconds" type="number" min="1" max="3600" required></label>
 <label>Minimum changed blocks<input type="number" min="1" required id="checker-min_changed_blocks"></label>
 <label>Stop after consecutive rejections<input type="number" min="1" required id="checker-max_rejects_in_row"></label>
 </div>
-<h3>Stage criteria</h3><div id="checker-criteria"></div>
 <details><summary>Stage and candidate overrides</summary>
 <label>Stage overrides (JSON)<textarea id="checker-stages" rows="4" spellcheck="false"></textarea></label>
 <label>Candidate overrides (JSON)<textarea id="checker-candidates" rows="4" spellcheck="false"></textarea></label>

@@ -257,7 +257,13 @@ criteria for the same number. An empty criterion uses the stage prompt alone.
 ```json
 {
   "enabled": false,
+  "profile": "litellm-free",
+  "platform": "pi",
+  "access": "litellm_api",
   "model": "vision-model-id",
+  "include_stage_prompt": true,
+  "instructions": "Check the main roofline in every view.",
+  "decision": "strict",
   "thinking": null,
   "rounds": 2,
   "min_changed_blocks": 1,
@@ -274,7 +280,7 @@ criteria for the same number. An empty criterion uses the stage prompt alone.
 }
 ```
 
-- `GET /api/projects/{name}/checker` returns `config` and `revision`.
+- `GET /api/projects/{name}/checker` returns `config`, `revision` and `choices`.
   PUT the new config with the revision under `expected`. A stale revision returns 409.
 - `GET /api/runs/{run_id}/audit` includes the decision under `summary.checker`.
   The record includes the judge model, reason, next task, block counts and individual votes.
@@ -284,12 +290,20 @@ criteria for the same number. An empty criterion uses the stage prompt alone.
   and workspace snapshot with the current policy for that stage. It never calls the builder.
   Use the returned run ID for monitoring. An obsolete request returns 409.
 
-The operator supplies `BENCHMARK_CHECKER_URL` (LiteLLM base ending in `/v1`) and
-`BENCHMARK_CHECKER_KEY` in the user service environment or a private, mode 0600
-`$ORCHESTRATOR_DATA/checker.env` file. Keep these out of project files and agent profiles.
-The judge key must allow GET `/model/info` and POST `/v1/chat/completions`. All deployments
-for the model must advertise vision support or image input. Each HTTP operation and the
-isolated Blender process use the configured timeout in seconds.
+Select a row from `choices` and use its `profile`, `platform`, `access`, one of its
+`models` and an optional `thinking` level. Runner templates take priority over legacy
+candidate profiles. Pi, Vibe and Hermes provide their installed API access. Each vote
+uses a fresh LiteLLM request without agent sessions, tools or interactive OAuth.
+The runner checks the model against the profile and GET `/model/info`. All deployments
+must support image input. It uses POST `/v1/responses` for Responses profiles and
+POST `/v1/chat/completions` otherwise. Each HTTP operation and the isolated Blender
+process use the configured timeout in seconds.
+
+Set `include_stage_prompt` to false to omit the builder's stage text. The fixed blind
+comparison instructions, matched images, optional `instructions` and stage criteria
+still apply. The default `strict` rule requires improvement without important
+regressions. `stage_priority` allows minor tradeoffs outside the current objective.
+Neither rule changes the hard checks or allows a tie to pass.
 
 Checked jobs use a disposable systemd user unit and an ephemeral builder session.
 They require the private stage mount, a writable parent of a regular candidate directory,

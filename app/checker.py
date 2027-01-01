@@ -16,6 +16,8 @@ from .oneshot import write
 
 def empty_record(run, options, stage):
     return dict(run_id=run, stage=stage, model=options["model"], status="error", reason="Checker interrupted.",
+                **{key: options[key] for key in ("profile", "platform", "access", "thinking", "decision",
+                                                  "include_stage_prompt", "rounds") if key in options},
                 task="", changed=dict(added=0, removed=0, replaced=0), answers=[], stop=True, pending=False)
 
 
@@ -214,7 +216,7 @@ def build(store, folder, state, payload, workspace, record, settings):
 
 
 def execute(store, payload, workspace, row, update):
-    options = payload["checker"]
+    options = dict(payload["checker"], project=row["settings"]["project"])
     run = row["run_id"]
     settings = row["settings"]
     stage = int(settings["stage"][5:-4])

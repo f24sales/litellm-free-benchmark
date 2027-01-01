@@ -120,3 +120,18 @@ projects can resume scheduling, including when a job finished during downtime.
 Jobs from the previous runner version must finish before the first upgrade.
 Stopping a unit or rebooting the host interrupts the corresponding job.
 A missing worker without a final receipt is reported as failed.
+
+### Host access for visual comparisons
+
+The runner uses the same profile credentials as the selected agent. If the Podman
+hostname or public gateway is unavailable from the host, place an exact base URL
+mapping in the runner's private `$ORCHESTRATOR_DATA/profile-origins.json` (default
+`data/profile-origins.json`). Use the HTTPS endpoint of the **same** LiteLLM proxy.
+The mapping is host-owned and contains no credentials. For example:
+
+```json
+{"http://litellm-free-litellm:4000/v1": "https://litellm.example.org:6002/v1"}
+```
+
+Only loopback allows plain HTTP. Redirects are disabled. The project and web process
+cannot specify the origin or retrieve the bearer.

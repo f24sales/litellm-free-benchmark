@@ -13,8 +13,14 @@ Criterion = Annotated[str, Field(max_length=4000)]
 class Options(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool = False
-    model: str = Field("", max_length=180, pattern=r"^[a-zA-Z0-9_./:-]*$", description="Vision-capable LiteLLM model ID")
-    thinking: Literal["none", "low", "medium", "high"] | None = None
+    profile: Candidate = Field("litellm-free", description="Runner template or installed profile from choices.")
+    platform: Literal["pi", "vibe", "hermes"] = "pi"
+    access: Candidate = "litellm_api"
+    model: str = Field("", max_length=180, pattern=r"^[a-zA-Z0-9_./:@~-]*$", description="Vision model from this access.")
+    include_stage_prompt: bool = Field(True, description="Include stage text as reference material.")
+    decision: Literal["strict", "stage_priority"] = Field("strict", description="Require no important regression or prioritize the stage objective.")
+    instructions: Criterion = Field("", description="Optional additional guidance for every comparison.")
+    thinking: Literal["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     rounds: Literal[1, 2] = Field(2, description="Two independent comparisons reverse A and B.")
     min_changed_blocks: int = Field(1, ge=1)
     max_rejects_in_row: int = Field(2, ge=1)
@@ -62,7 +68,17 @@ class Policy(Overrides):
                 "candidates": {}, **self.model_dump(exclude_unset=True)}
 
 
+class Choice(BaseModel):
+    profile: str
+    platform: str
+    access: str
+    label: str
+    models: list[str]
+    thinking: list[str] | None
+
+
 class Settings(BaseModel):
+    choices: list[Choice]
     config: Policy
     revision: str
 
@@ -85,7 +101,9 @@ def read(name):
 
 
 def settings(name, config=None, expected=None):
-    from . import runner, oneshot
+    from . import runner, oneshot, checker_profiles
+    # Keep network discovery outside the scheduling lock. Recheck the revision before writing.
+    profiles = checker_profiles.choices(runner.load_project(name))
     with runner._lock:
         runner.load_project(name)
         path, policy, revision = read(name)
@@ -93,10 +111,11 @@ def settings(name, config=None, expected=None):
             if revision != expected:
                 raise HTTPException(409, "Checker settings changed. Reload before saving.")
             policy = Policy.model_validate(config)
+            checker_profiles.validate(policy, profiles)
             path.parent.mkdir(parents=True, exist_ok=True)
             oneshot.write(path, policy.public())
             _, policy, revision = read(name)
-        return dict(config=policy.public(), revision=revision)
+        return dict(config=policy.public(), revision=revision, choices=profiles)
 
 
 def effective(name, candidate, stage):

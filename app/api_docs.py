@@ -171,6 +171,13 @@ class Recheck(Message):
 
 class Verdict(Message):
     run_id: str
+    profile: str | None = None
+    access: str | None = None
+    platform: str | None = None
+    thinking: str | None = None
+    include_stage_prompt: bool | None = None
+    decision: str | None = None
+    rounds: int | None = None
     model: str
     stage: int
     status: Literal["accepted", "rejected", "no_change", "error"]

@@ -153,6 +153,8 @@ gateway. The client exits before export. Neither mode publishes an MCP port.
 
 The [building checker](PROJECT-SCHEMA.md#optional-building-checker) can gate
 publication with a Blender block comparison and independent LiteLLM vision votes.
-It is off by default. Configure it under **Checker** on the project card. Read the
+It is off by default. Open **Checker** on the project card to select an agent profile,
+API access, vision model and thinking level. Choose whether to share the stage prompt,
+set the decision rule and select one or two blind votes. Read the
 verdict in the run monitor or audit. **Re-check delivery** retries a pending
 decision without running the builder again.

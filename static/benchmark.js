@@ -1326,6 +1326,72 @@ const checkerDialog = el("checker-dialog");
 let checkerRequest = 0;
 el("close-checker").onclick = () => checkerDialog.close();
 
+function setupJudge(config, choices) {
+  const agent = el("checker-platform"), access = el("checker-access");
+  const model = el("checker-model"), thinking = el("checker-thinking");
+  const enabled = el("checker-enabled"), availability = el("checker-availability");
+  const current = () => choices[access.value];
+  const agents = [...new Set(choices.map(c => c.platform))];
+  agent.replaceChildren(...agents.map(id => new Option(({pi:"Pi", vibe:"Vibe", hermes:"Hermes"})[id] || id, id)));
+  if (agents.includes(config.platform)) agent.value = config.platform;
+  function showModels(initial) {
+    const row = current();
+    model.replaceChildren(new Option("Select a vision model", ""));
+    for (const id of row?.models || []) model.add(new Option(id, id));
+    const levels = row?.thinking || ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    thinking.replaceChildren(new Option("Model default", ""), ...levels.map(t => new Option(t, t)));
+    if (initial && config.model && row?.models.includes(config.model)) {
+      model.value = config.model;
+      thinking.value = config.thinking === "none" ? "off" : config.thinking || "";
+    }
+    availability.textContent = !choices.length ? "No verified vision model is available for this project." :
+      !row ? "Select an API access. Interactive sign-ins are unavailable for judging." :
+      "Only verified vision models are listed. Each vote uses a fresh request without builder history.";
+    model.required = enabled.checked;
+    access.required = enabled.checked;
+  }
+  function showAccess(initial) {
+    const rows = choices.filter(c => c.platform === agent.value);
+    access.replaceChildren(new Option("Select access", ""));
+    for (const row of rows) {
+      const duplicate = rows.some(c => c !== row && c.label === row.label);
+      access.add(new Option(row.label + (duplicate ? " · " + row.profile : ""), String(choices.indexOf(row))));
+    }
+    const match = rows.find(c => c.profile === config.profile && c.access === config.access);
+    if (initial && match && agent.value === config.platform) access.value = String(choices.indexOf(match));
+    else if (rows.length === 1 && !(initial && config.model)) access.selectedIndex = 1;
+    showModels(initial);
+    if (initial && config.model && !model.value) {
+      availability.textContent = "Saved selection unavailable · " + config.model + ". Choose a verified vision model to enable the judge.";
+    }
+  }
+  agent.onchange = () => showAccess(false);
+  access.onchange = () => showModels(false);
+  enabled.onchange = () => { model.required = access.required = enabled.checked; };
+  showAccess(true);
+  const decision = el("checker-decision"), rounds = el("checker-rounds");
+  decision.value = config.decision;
+  decision.onchange = rounds.onchange = () => {
+    const rule = decision.value === "strict" ? "Require a clear gain with no important regression." :
+      "Allow minor tradeoffs outside the stage objective. Broken or missing parts still count.";
+    el("checker-rule").textContent = rule + (rounds.value === "2" ?
+      " The new build must win both votes. A split or tie keeps the previous build." :
+      " A tie keeps the previous build.");
+  };
+  decision.onchange();
+  el("checker-include").checked = config.include_stage_prompt;
+  el("checker-instructions").value = config.instructions;
+  return () => {
+    if (current() && model.value) {
+      const {profile, platform, access} = current();
+      Object.assign(config, {profile, platform, access, model:model.value, thinking:thinking.value || null});
+    }
+    config.include_stage_prompt = el("checker-include").checked;
+    config.instructions = el("checker-instructions").value.trim();
+    config.decision = decision.value;
+  };
+}
+
 async function openChecker(project) {
   const serial = ++checkerRequest;
   const path = "/api/projects/" + encodeURIComponent(project.name) + "/checker";
@@ -1335,14 +1401,19 @@ async function openChecker(project) {
   fields.disabled = true;
   el("checker-project").textContent = project.display_name || project.name;
   el("checker-form").reset();
+  fields.hidden = true;
+  error.textContent = "Loading vision models…";
   el("checker-criteria").replaceChildren();
   checkerDialog.showModal();
   try {
-    const {config, revision} = await request(path);
+    const {config, revision, choices} = await request(path);
     if (serial !== checkerRequest || !checkerDialog.open) return;
+    fields.hidden = false;
+    error.textContent = "";
     const numbers = ["rounds", "min_changed_blocks", "max_rejects_in_row", "timeout_seconds"];
     el("checker-enabled").checked = config.enabled;
-    for (const key of ["model", "thinking", ...numbers]) el("checker-" + key).value = config[key] ?? "";
+    for (const key of numbers) el("checker-" + key).value = config[key];
+    const saveJudge = setupJudge(config, choices);
     for (const key of ["candidates", "stages"]) el("checker-" + key).value = JSON.stringify(config[key], null, 2);
     const stages = new Set([...(project.stages || []).map(String), ...Object.keys(config.criteria)]);
     for (const stage of [...stages].sort((a,b) => a-b)) {
@@ -1351,7 +1422,7 @@ async function openChecker(project) {
       field.rows = 2;
       field.maxLength = 4000;
       field.dataset.stage = stage;
-      field.placeholder = "Derive criteria from the stage prompt";
+      field.placeholder = "Optional guidance for this stage";
       field.value = config.criteria[stage] || "";
       label.append("Stage " + stage, field);
       el("checker-criteria").append(label);
@@ -1360,10 +1431,10 @@ async function openChecker(project) {
     el("checker-form").onsubmit = async event => {
       event.preventDefault();
       fields.disabled = true;
+      error.textContent = "";
       try {
         config.enabled = el("checker-enabled").checked;
-        config.model = el("checker-model").value.trim();
-        config.thinking = el("checker-thinking").value || null;
+        saveJudge();
         for (const key of numbers) config[key] = Number(el("checker-" + key).value);
         for (const key of ["candidates", "stages"]) config[key] = JSON.parse(el("checker-" + key).value);
         config.criteria = {};
@@ -1394,7 +1465,8 @@ function showChecker(info) {
     el("recheck-message").textContent = "";
     return;
   }
-  el("checker-status").textContent = "Checker · " + result.status.replace("_", " ");
+  el("checker-status").textContent = ["Checker", result.status.replace("_", " "),
+    result.answers?.length && result.model, result.answers?.length && result.thinking].filter(Boolean).join(" · ");
   el("checker-reason").textContent = result.reason;
   el("checker-task").textContent = result.task ? "Next task · " + result.task : "";
   const retry = el("recheck");

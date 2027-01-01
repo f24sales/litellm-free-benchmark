@@ -10,7 +10,7 @@ from PIL import Image
 import pytest
 
 from app import (audit, broker, candidate_job, candidate_render, checker, checker_blender,
-                 checker_config, checker_judge, checker_store, gallery_publish, main, oneshot, runner)
+                 checker_config, checker_judge, checker_profiles, checker_store, gallery_publish, main, oneshot, runner)
 
 BASE = "Build\n\nStart from /instructions/previous.blend. Save a separate new delivery."
 RUN = "plot-20270101T120000Z"
@@ -35,7 +35,40 @@ def project(tmp_path, monkeypatch):
     return folder
 
 
-def test_policy_api_revisions_and_sparse_inheritance(project, monkeypatch):
+@pytest.fixture
+def judge_profiles(project, monkeypatch):
+    root = project.parents[1]
+    monkeypatch.setattr(runner, "ROOT", root)
+    project.joinpath("project.json").write_text(json.dumps(dict(name="island", image="fixture", candidates=[])))
+    template = root / "custom/island/templates/litellm-free"
+    template.mkdir(parents=True)
+    env = root / "shared.env"
+    env.write_text("PI_PROVIDER_ALIAS=test\nOPENAI_V1_URL=http://gateway:4000/v1\nOPENAI_V1_KEY=private-key\n")
+    env.chmod(0o600)
+    # Template env is a real file. An installed Pi access may link the same private credentials.
+    template.joinpath(".env").write_bytes(env.read_bytes())
+    template.joinpath(".env").chmod(0o600)
+    profile = root / "second"
+    profile.mkdir()
+    profile.joinpath(".env").symlink_to(env)
+    profile.joinpath("settings.json").write_text('{"defaultProvider":"test","defaultModel":"vision"}')
+    profile.joinpath("access.json").write_text('{"pi":{"litellm_api":{"label":"Second"}}}')
+    models = [dict(id="vision", input=["text","image"]), dict(id="text", input=["text"]), dict(id="mixed")]
+    profile.joinpath("models.json").write_text(json.dumps(dict(providers=dict(test=dict(models=models)))))
+    template.joinpath("profile.json").write_text(json.dumps(dict(models=str(profile / "models.json"),
+        vibe_image="vibe", pi_profiles=dict(other=str(profile)))))
+    runner.DATA.mkdir()
+    runner.DATA.joinpath("profile-origins.json").write_text('{"http://gateway:4000/v1":"https://proxy.test/v1"}')
+    def send(client, path, timeout, body=None):
+        assert client.base == "https://proxy.test/v1" and client.key == "private-key"
+        assert path == "/model/info" and body is None
+        return dict(data=[dict(model_name=name, model_info=dict(supports_vision=ok))
+                          for name, ok in [("vision",True), ("mixed",True), ("mixed",False), ("text",True)]])
+    monkeypatch.setattr(checker_profiles.Connection, "send", send)
+    return runner.load_project("island")
+
+
+def test_policy_api_revisions_and_sparse_inheritance(project, monkeypatch, judge_profiles):
     monkeypatch.setattr(main, "BEARER", "fixture")
     monkeypatch.setattr(main, "call", lambda action, **params: broker.ACTIONS[action](**params))
     client = TestClient(main.app)
@@ -43,10 +76,18 @@ def test_policy_api_revisions_and_sparse_inheritance(project, monkeypatch):
     assert client.get(path).status_code == 401
     client.headers["authorization"] = "Bearer fixture"
     initial = client.get(path).json()
+    assert {(c["platform"],c["access"]) for c in initial["choices"]} == {
+        ("pi","litellm_api"), ("pi","other"), ("vibe","litellm_api")}
+    assert all(c["models"] == ["vision"] for c in initial["choices"])
+    assert "private-key" not in json.dumps(initial) and "proxy.test" not in json.dumps(initial)
     assert not initial["config"]["enabled"] and not (project / "checker.json").exists()
     body = dict(expected=initial["revision"], config=dict(enabled=True, model="vision", rounds=1,
         criteria={"2":"Window spacing"}, stages={"2":{"thinking":"high"}},
         candidates={"plot":{"stages":{"2":{"timeout_seconds":10}}}}))
+    for override in ({"platform":"vibe","access":"other"}, {"model":"mixed"}, {"model":"text"}):
+        bad = dict(body, config=dict(body["config"], stages={"2":override}))
+        assert client.put(path, json=bad).status_code == 400
+    assert not (project / "checker.json").exists()
     saved = client.put(path, json=body)
     assert saved.status_code == 200, saved.text
     assert saved.json()["config"]["stages"]["2"] == {"thinking":"high"}
@@ -222,12 +263,12 @@ def test_two_fresh_comparisons(tmp_path, monkeypatch, order, expected):
         path = tmp_path / key
         Image.new("RGB", (768,768), "red" if key == "old" else "blue").save(path, "PNG")
         images[key] = [path]
-    monkeypatch.setattr(checker_judge, "require_vision", lambda options: None)
+    monkeypatch.setattr(checker_judge, "select", lambda project, options: Mock())
     monkeypatch.setattr(checker_judge.secrets, "choice", lambda choices: "B")
     request = Mock(side_effect=[reply(w) for w in order])
     monkeypatch.setattr(checker_judge, "request", request)
     answers = []
-    assert checker_judge.compare(OPTIONS, "instructions", images, answers)[0] == expected
+    assert checker_judge.compare(dict(OPTIONS, project="island"), "instructions", images, answers)[0] == expected
     assert request.call_count == 2 and [a["proposed"] for a in answers] == ["B","A"]
     first, second = [call.args[1] for call in request.call_args_list]
     assert first[2] == second[4] and first[4] == second[2]
@@ -271,14 +312,35 @@ def test_stage_zero_and_new_stage_reset(job, monkeypatch):
     assert calls == [BASE]
 
 
-def test_text_only_judge_is_an_error(monkeypatch):
-    from io import BytesIO
-    monkeypatch.setenv("BENCHMARK_CHECKER_URL", "http://localhost/v1")
-    monkeypatch.setenv("BENCHMARK_CHECKER_KEY", "fixture")
-    response = BytesIO(b'{"data":[{"model_name":"vision","model_info":{"supports_vision":false}}]}')
-    monkeypatch.setattr(checker_judge, "urlopen", Mock(return_value=response))
+def test_text_only_judge_is_an_error(judge_profiles):
     with pytest.raises(checker_judge.VisionError):
-        checker_judge.compare(OPTIONS, "instructions", {}, [])
+        checker_judge.compare(dict(OPTIONS, project="island", model="text"), "instructions", {}, [])
+    client = checker_profiles.select("island", dict(OPTIONS, access="other"))
+    assert "private-key" not in repr(client)
+
+
+@pytest.mark.parametrize("responses", [True, False])
+def test_judge_uses_selected_protocol_and_prompt_controls(responses):
+    client = Mock(responses=responses)
+    options = dict(OPTIONS, thinking="high", include_stage_prompt=False,
+                   instructions="Compare the roof.", decision="stage_priority")
+    prompt = checker_judge.comparison_prompt(options, "Sensitive stage text")
+    assert "Sensitive stage text" not in prompt and "<stage_prompt>" not in prompt
+    assert "Compare the roof." in prompt and "minor tradeoffs" in prompt
+    assert "Sensitive stage text" in checker_judge.comparison_prompt(OPTIONS, "Sensitive stage text")
+    content = [dict(type="text", text=prompt), dict(type="image_url", image_url={"url":"data:image/png;base64,test"})]
+    client.send.return_value = (dict(status="completed", output=[dict(type="message",
+        content=[dict(type="output_text", text=reply("A"))])]) if responses else
+        dict(choices=[dict(message=dict(content=reply("A")))]))
+    assert checker_judge.request(options, content, client) == reply("A")
+    path, timeout, body = client.send.call_args.args
+    assert timeout == 300 and body["model"] == "vision"
+    if responses:
+        assert path == "/v1/responses" and body["store"] is False
+        assert body["reasoning"]["effort"] == "high" and body["input"][0]["content"][1]["type"] == "input_image"
+    else:
+        assert path == "/v1/chat/completions" and body["reasoning_effort"] == "high"
+        assert body["messages"] == [dict(role="user",content=content)]
 
 
 def test_loop_stops_only_after_rejection_limit(project, monkeypatch):

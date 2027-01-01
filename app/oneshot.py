@@ -131,8 +131,6 @@ def launch(plan, project, candidate, log, started, settings, assignment, *, chec
         "-p", f"ExecStopPost={sys.executable} -m app.oneshot finalize {log.stem}",
         "--", sys.executable, "-m", "app.oneshot", "run", log.stem,
     ]
-    if checker:
-        command[1:1] = ["-p", "EnvironmentFile=-" + str(runner.DATA.resolve() / "checker.env")]
     try:
         subprocess.run(command, check=True, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
