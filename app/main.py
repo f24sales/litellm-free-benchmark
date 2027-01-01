@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .prompt_options import SCHEME_PROMPT
 from .rpc import call
 from .run_map import direct_jobs
-from . import api_docs, mode_handoff, gallery_api
+from . import checker_config, api_docs, mode_handoff, gallery_api
 from .plot_setup import NewPlot, StagePlan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -154,10 +154,12 @@ def latest_log(lines: int = 100, history: bool = False):
     return result
 
 
-@api.get("/api/runs/{run_id}/audit", tags=["Monitoring"], response_model=api_docs.RunAudit)
+@api.get("/api/runs/{run_id}/audit", tags=["Monitoring"], response_model=api_docs.RunAudit, response_model_exclude_unset=True)
 def run_audit(run_id: str, offset: int | None = Query(None, ge=0), limit: int = Query(100, ge=1, le=200)):
     """Read the sanitized audit for a live or retained run. Find run_id in GET /api/logs?history=true.
     Omit offset for the latest page. Start at offset=0 and follow next_offset for chronological export.
+    For checked runs summary.checker contains status (accepted, rejected, no_change or error),
+    reason, next task, block counts, judge answers and pending status. Only accepted returns exit 0.
     A partial audit does not contain every tool event. Timestamps are UTC.
     """
     return call("run_audit", run_id=run_id, offset=offset, limit=limit)
@@ -197,6 +199,29 @@ def set_stage_plan(name: str, cand: str, body: StagePlan):
     Omitted blender_mcp on a submitted row selects direct execution.
     """
     return call("setStagePlan", name=name, cand=cand, **body.model_dump(exclude_unset=True))
+
+
+@api.get("/api/projects/{name}/checker", tags=["Projects"], responses={200: {"model": checker_config.Settings}})
+def get_checker(name: str):
+    """Read project defaults, stage and candidate overrides, and the current revision. Disabled by default."""
+    return call("checker", name=name)
+
+
+@api.put("/api/projects/{name}/checker", tags=["Projects"], responses={200: {"model": checker_config.Settings}})
+def put_checker(name: str, body: checker_config.Edit):
+    """Replace the policy for future launches using the GET revision as expected. Conflicts return 409.
+    Precedence increases from project to stage to candidate to candidate stage. Use numeric stage keys.
+    """
+    return call("checker", name=name, expected=body.expected, config=body.config.public())
+
+
+@api.post("/api/projects/{name}/candidates/{cand}/checker/{run_id}/recheck", tags=["Projects"],
+          status_code=202, responses={202: {"model": api_docs.Recheck}})
+def recheck(name: str, cand: str, run_id: str):
+    """Re-check the pending delivery without running the builder. Use the returned run_id to read its audit.
+    A superseded or non-pending ID returns 409. Only an accepted delivery can be published.
+    """
+    return call("recheck", name=name, cand=cand, run_id=run_id)
 
 
 class PromptEdit(BaseModel):

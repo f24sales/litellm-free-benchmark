@@ -126,7 +126,7 @@ function sharedSequences(selected) {
     const names = selected[project.name];
     const plots = project.candidates.filter(c => names.includes(c.name));
     const available = (project.stages || []).filter(stage => stage >= 0 && stage <= 99 &&
-      plots.every(c => c.planned_stages.includes(stage) && assignedModel(c, stage)));
+      plots.every(c => !c.checked_stages?.includes(stage) && c.planned_stages.includes(stage) && assignedModel(c, stage)));
     common = common ? common.filter(stage => available.includes(stage)) : available;
   }
   const ranges = [];
@@ -751,6 +751,12 @@ async function loadProjects(latest) {
       add.onclick = () => addPlot(p);
       footer.append(add);
     }
+    const checker = document.createElement("button");
+    checker.type = "button";
+    checker.className = "secondary";
+    checker.textContent = "Checker";
+    checker.onclick = () => openChecker(p);
+    footer.append(checker);
     if (p.has_prompt) {
       const editPrompt = document.createElement("button");
       editPrompt.type = "button";
@@ -1010,7 +1016,7 @@ function monitor(loop) {
   return job.status === "running" ? {...loop, live_events:[], ...job} : {...job, archived:true};
 }
 
-let auditKey = "", auditOffset, auditPrev, auditNext, auditRequest = 0, auditDue = 0;
+let auditKey = "", auditFinished = false, auditOffset, auditPrev, auditNext, auditRequest = 0, auditDue = 0;
 async function loadAudit(offset) {
   if (!auditKey) return;
   const serial = ++auditRequest;
@@ -1020,6 +1026,7 @@ async function loadAudit(offset) {
     const page = await request("/api/runs/" + encodeURIComponent(auditKey) + "/audit?limit=50" + query);
     if (serial !== auditRequest) return;
     const info = page.summary;
+    showChecker(info);
     const summary = [
       info.partial && "Partial history", info.platform, info.blender_mcp && "Blender MCP", info.access, info.model, info.thinking, info.stage,
       info.exit_code != null && "Exit " + info.exit_code,
@@ -1060,17 +1067,21 @@ function selectAudit(job) {
   const id = job.run_id || (job.log_url || "").split("/").pop().replace(/\.log$/, "");
   const section = el("audit");
   section.hidden = !id || (job.archived && !job.audit_url);
-  if (auditKey !== id) {
+  const finished = !!job.archived || job.exit_code != null;
+  if (auditKey !== id || finished !== auditFinished) {
+    auditFinished = finished;
     auditRequest++;
     auditKey = id;
     auditOffset = undefined;
     auditDue = 0;
     el("audit-meta").textContent = "";
+    showChecker({});
     el("audit-events").replaceChildren();
     el("audit-range").textContent = "Loading…";
     el("audit-prev").disabled = el("audit-next").disabled = true;
   }
-  if (section.open && !section.hidden && auditOffset == null && Date.now() >= auditDue) loadAudit();
+  if ((section.open || !auditDue || job.phase === "Checking delivery") &&
+      !section.hidden && auditOffset == null && Date.now() >= auditDue) loadAudit();
 }
 el("audit").ontoggle = () => { if (el("audit").open) loadAudit(auditOffset); };
 el("audit-prev").onclick = () => loadAudit(auditOffset = auditPrev);
@@ -1310,3 +1321,97 @@ loadProjects().catch(e=>{el("projects").textContent=e.message;});
 request("/health").then(h=>{savedCapacity=h.runtime.max_containers;el("maxc").value=savedCapacity;capacityControls();}).catch(e=>{el("settings-message").textContent=e.message;});
 setInterval(() => { if (state.status === "running" || monitoredDirect) updateTimers(); }, 1000);
 poll();
+
+const checkerDialog = el("checker-dialog");
+let checkerRequest = 0;
+el("close-checker").onclick = () => checkerDialog.close();
+
+async function openChecker(project) {
+  const serial = ++checkerRequest;
+  const path = "/api/projects/" + encodeURIComponent(project.name) + "/checker";
+  const fields = el("checker-fields");
+  const error = el("checker-error");
+  error.textContent = "";
+  fields.disabled = true;
+  el("checker-project").textContent = project.display_name || project.name;
+  el("checker-form").reset();
+  el("checker-criteria").replaceChildren();
+  checkerDialog.showModal();
+  try {
+    const {config, revision} = await request(path);
+    if (serial !== checkerRequest || !checkerDialog.open) return;
+    const numbers = ["rounds", "min_changed_blocks", "max_rejects_in_row", "timeout_seconds"];
+    el("checker-enabled").checked = config.enabled;
+    for (const key of ["model", "thinking", ...numbers]) el("checker-" + key).value = config[key] ?? "";
+    for (const key of ["candidates", "stages"]) el("checker-" + key).value = JSON.stringify(config[key], null, 2);
+    const stages = new Set([...(project.stages || []).map(String), ...Object.keys(config.criteria)]);
+    for (const stage of [...stages].sort((a,b) => a-b)) {
+      const label = document.createElement("label");
+      const field = document.createElement("textarea");
+      field.rows = 2;
+      field.maxLength = 4000;
+      field.dataset.stage = stage;
+      field.placeholder = "Derive criteria from the stage prompt";
+      field.value = config.criteria[stage] || "";
+      label.append("Stage " + stage, field);
+      el("checker-criteria").append(label);
+    }
+    fields.disabled = false;
+    el("checker-form").onsubmit = async event => {
+      event.preventDefault();
+      fields.disabled = true;
+      try {
+        config.enabled = el("checker-enabled").checked;
+        config.model = el("checker-model").value.trim();
+        config.thinking = el("checker-thinking").value || null;
+        for (const key of numbers) config[key] = Number(el("checker-" + key).value);
+        for (const key of ["candidates", "stages"]) config[key] = JSON.parse(el("checker-" + key).value);
+        config.criteria = {};
+        for (const field of el("checker-criteria").querySelectorAll("textarea")) {
+          if (field.value.trim()) config.criteria[field.dataset.stage] = field.value.trim();
+        }
+        await request(path, "PUT", {expected:revision, config});
+        if (serial === checkerRequest) {
+          checkerDialog.close();
+          el("settings-message").textContent = "Checker settings saved for future runs.";
+        }
+      } catch (e) {
+        if (serial === checkerRequest) {
+          fields.disabled = false;
+          error.textContent = e.message;
+        }
+      }
+    };
+  } catch (e) {
+    if (serial === checkerRequest) error.textContent = e.message;
+  }
+}
+
+function showChecker(info) {
+  const result = info.checker;
+  el("checker-result").hidden = !result;
+  if (!result) {
+    el("recheck-message").textContent = "";
+    return;
+  }
+  el("checker-status").textContent = "Checker · " + result.status.replace("_", " ");
+  el("checker-reason").textContent = result.reason;
+  el("checker-task").textContent = result.task ? "Next task · " + result.task : "";
+  const retry = el("recheck");
+  retry.hidden = !result.pending;
+  retry.disabled = false;
+  retry.onclick = async () => {
+    retry.disabled = true;
+    const path = "/api/projects/" + encodeURIComponent(info.project) + "/candidates/" +
+      encodeURIComponent(info.candidate) + "/checker/" + encodeURIComponent(result.run_id) + "/recheck";
+    try {
+      const job = await request(path, "POST");
+      if (auditKey === result.run_id) el("recheck-message").textContent = "Re-check started · " + job.run_id;
+    } catch (e) {
+      if (auditKey === result.run_id) {
+        el("recheck-message").textContent = e.message;
+        retry.disabled = false;
+      }
+    }
+  };
+}

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import runner, results, audit, oneshot
+from . import runner, results, audit, oneshot, checker_config
 
 _guard = threading.RLock()
 _changed = threading.Condition(_guard)
@@ -199,7 +199,7 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
         durable = True
         for name in dict.fromkeys(projects):
             project = runner.load_project(name)
-            durable = oneshot.enabled(project) and durable
+            project_durable = oneshot.enabled(project)
             available = {candidate["name"] for candidate in project["candidates"]}
             wanted = {c["name"] for c in project["candidates"] if c.get("enabled", True)}
             wanted -= {item["candidate"] for item in deselected if item["project"] == name}
@@ -210,12 +210,17 @@ def start(runs, projects, commit=True, candidates=None, scheme=False, mode="loop
                 wanted = set(selection)
             for candidate in project["candidates"]:
                 if candidate["name"] in wanted:
+                    if not project_durable:
+                        durable = durable and not stage_range and checker_config.effective(
+                            name, candidate["name"], candidate.get("stage", 0))["enabled"]
                     if not stage_range:
                         require_model(candidate)
                     if stage_range:
                         files = runner.stage_files(project)
                         planned = runner.planned_stages(candidate)
                         for level in range(first, last + 1):
+                            if checker_config.effective(name, candidate["name"], level)["enabled"]:
+                                raise HTTPException(409, "Checked candidates require manual stage selection")
                             if level not in planned:
                                 raise HTTPException(409, f"Add stage {level} to the plan for {name}/{candidate['name']} first")
                             require_model(candidate, level)
@@ -440,6 +445,7 @@ def _execute(state, candidates, position=0, recovered=None):
         state["active_runs"] = list(active.values())
         state["cancelled_logs"] = sorted(_cancelled_logs)
         if active:
+            state.pop("checker", None)
             state.update(next(iter(active.values())))
         state.update(fields)
         if withdrawn is not None:
@@ -466,6 +472,11 @@ def _execute(state, candidates, position=0, recovered=None):
                 return
             if job["log_url"] in _cancelled_logs:
                 return
+            if handle.state.get("checker"):
+                job["checker"] = handle.state["checker"]
+                state["checker"] = job["checker"]
+                if handle.state.get("publication_error"):
+                    raise HTTPException(502, handle.state["publication_error"])
             if code:
                 job.update(phase=handle.state["phase"])
                 raise HTTPException(502, handle.state.get("detail", "User OneShot failed."))
@@ -511,13 +522,14 @@ def _execute(state, candidates, position=0, recovered=None):
                 if level > span["last"] or level not in runner.planned_stages(candidate):
                     raise HTTPException(409, "Scheduled stage is no longer available")
                 candidate["stage"] = level
-            if oneshot.enabled(project):
+            checked = checker_config.effective(name, cand, candidate.get("stage", 0))["enabled"]
+            if oneshot.enabled(project) or checked:
                 with _changed:
                     if _cancel_loop:
                         return
                     started, handle = runner.start_candidate(name, cand, project_snapshot=project,
                         scheme=state.get("scheme", False), assignment=dict(loop_id=state["id"],
-                        round=job["round"], slot=job["slot"]))
+                        round=job["round"], slot=job["slot"]), sequence=bool(span), expected_check=checked)
                     audit_id = started["run_id"]
                     job.update(log_url="/api/logs/" + started["log"], unit=started["unit"])
                     persist()
@@ -531,7 +543,8 @@ def _execute(state, candidates, position=0, recovered=None):
             with _changed:
                 if _cancel_loop:
                     return
-                started, proc = runner.start_candidate(name, cand, project_snapshot=project, scheme=state.get("scheme", False))
+                started, proc = runner.start_candidate(name, cand, project_snapshot=project,
+                                                       scheme=state.get("scheme", False))
                 audit_id = started.get("run_id")
                 audit.record(audit_id, "settings", "Loop assignment", "recorded", round=job["round"], loop_id=state["id"])
                 platform = started.get("platform", "pi")
@@ -622,6 +635,8 @@ def _execute(state, candidates, position=0, recovered=None):
                 del active[job["slot"]]
                 remove = not _cancel_loop and (reason is not None or
                     (cancelled and (_read().get("mode") == "infinite" or "stage_range" in state)))
+                if reason and job.get("checker", {}).get("status") in ("rejected", "no_change"):
+                    remove = job["checker"]["stop"]
                 if reason is not None:
                     state["skipped"] = state.get("skipped", 0) + 1
                 persist(withdrawn=job if remove else None)

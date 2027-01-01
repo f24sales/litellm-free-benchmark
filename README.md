@@ -148,3 +148,11 @@ uses the installed `docker.io/nousresearch/hermes-agent:latest` image with
 `--pull=never`, a temporary home, the same network namespace and the selected
 workspace and read-only inputs. It does not attach to an existing Hermes
 gateway. The client exits before export. Neither mode publishes an MCP port.
+
+### Optional delivery checker
+
+The [building checker](PROJECT-SCHEMA.md#optional-building-checker) can gate
+publication with a Blender block comparison and independent LiteLLM vision votes.
+It is off by default. Configure it under **Checker** on the project card. Read the
+verdict in the run monitor or audit. **Re-check delivery** retries a pending
+decision without running the builder again.

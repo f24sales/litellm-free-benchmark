@@ -246,3 +246,75 @@ receives the standard `--preview` arguments. When the runner provides the
 nonempty `prepared.blend` there before adding any review cameras or
 lights. The runner updates the temporary bind mount before loading the scene
 or starting the agent. Archived deliveries stay unchanged.
+
+## Optional building checker
+
+Place `checker.json` beside `project.json` or use the Checker dialog. Omission disables checking.
+The project sets defaults. Project stages, candidates and candidate stages override individual
+fields in that order. Stage numbers are decimal strings. Candidate criteria override project
+criteria for the same number. An empty criterion uses the stage prompt alone.
+
+```json
+{
+  "enabled": false,
+  "model": "vision-model-id",
+  "thinking": null,
+  "rounds": 2,
+  "min_changed_blocks": 1,
+  "max_rejects_in_row": 2,
+  "timeout_seconds": 300,
+  "criteria": {"4": "Preserve the footprint and improve material continuity."},
+  "stages": {"4": {"min_changed_blocks": 3}},
+  "candidates": {
+    "plot_07": {
+      "enabled": true,
+      "stages": {"2": {"thinking": "medium", "rounds": 1}}
+    }
+  }
+}
+```
+
+- `GET /api/projects/{name}/checker` returns `config` and `revision`.
+  PUT the new config with the revision under `expected`. A stale revision returns 409.
+- `GET /api/runs/{run_id}/audit` includes the decision under `summary.checker`.
+  The record includes the judge model, reason, next task, block counts and individual votes.
+  A two-round decision requires two wins for the proposed state with reversed image order.
+- `POST /api/projects/{name}/candidates/{cand}/checker/{run_id}/recheck` starts a new
+  monitored job for the current pending delivery. It uses the original stage text, scenes
+  and workspace snapshot with the current policy for that stage. It never calls the builder.
+  Use the returned run ID for monitoring. An obsolete request returns 409.
+
+The operator supplies `BENCHMARK_CHECKER_URL` (LiteLLM base ending in `/v1`) and
+`BENCHMARK_CHECKER_KEY` in the user service environment or a private, mode 0600
+`$ORCHESTRATOR_DATA/checker.env` file. Keep these out of project files and agent profiles.
+The judge key must allow GET `/model/info` and POST `/v1/chat/completions`. All deployments
+for the model must advertise vision support or image input. Each HTTP operation and the
+isolated Blender process use the configured timeout in seconds.
+
+Checked jobs use a disposable systemd user unit and an ephemeral builder session.
+They require the private stage mount, a writable parent of a regular candidate directory,
+and enough room for a working copy and a temporary replacement. Workspace links and
+special files are refused. Stage 0 uses the floor-plan renderer and cannot modify exports.
+Building stages use the project's existing delivery and render tasks, the read-only
+`/data/spec.json` survey and the locally installed Blender image. The fixed inspection
+script uses the BUILDING collection and tagged `mcprep_block` meshes. Without BUILDING
+it checks the scene. The plot's center and size constrain horizontal coordinates.
+An explicit `bbox` with `min` and `max` arrays can also constrain height.
+The first building needs a structural check only. Subsequent comparisons use four
+matched views in a separate network-disabled Blender process with auto-execution off.
+
+The runner locks each candidate and journals decisions under
+`$ORCHESTRATOR_DATA/checker/<project>/<candidate>/`. The workspace stays at the
+accepted version while the agent builds its copy. Recovery finishes an interrupted
+promotion before another launch. A reserved pass within a stage and UTC month remains
+consumed after a rejection. The next prompt receives the current task and at most
+five rejection reasons. Changing stages clears this feedback. Only manual stage
+selection is supported for checked runs.
+
+Only `accepted` returns 0 and permits gallery and Git publication. A later Git
+transport failure is reported separately as a publication error and stops the candidate.
+Both `rejected` and `no_change` return 1, keep the new set in `rejected/<run_id>/`
+and count toward the consecutive rejection limit. An `error` returns 1 and stops
+that candidate immediately without incrementing the counter. Completed deliveries
+with checker errors stay in `pending/<run_id>/` until rechecked. Incomplete builds
+are quarantined and require a new launch.

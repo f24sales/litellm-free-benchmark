@@ -81,6 +81,7 @@ class Candidate(Message):
     default_access: str = "litellm_api"
     model: str
     stage: int
+    checked_stages: list[int] | None = Field(None, description="Stages requiring manual selection and external acceptance.")
     planned_stages: list[int] = Field(description="Stage 0 and saved candidate stages, independent of available project prompts.")
     data_available: bool
     stage_blender_mcp: dict[str, bool] = {}
@@ -161,9 +162,33 @@ class AuditEvent(Message):
     status: str
 
 
+class Recheck(Message):
+    run_id: str
+    candidate: str
+    stage: str
+    log_url: str
+
+
+class Verdict(Message):
+    run_id: str
+    model: str
+    stage: int
+    status: Literal["accepted", "rejected", "no_change", "error"]
+    reason: str
+    task: str
+    changed: dict[str, int]
+    answers: list[dict]
+    pending: bool
+    stop: bool
+
+
+class AuditSummary(Message):
+    checker: Verdict | None = None
+
+
 class RunAudit(Message):
     run_id: str
-    summary: dict
+    summary: AuditSummary
     events: list[AuditEvent]
     total: int
     offset: int

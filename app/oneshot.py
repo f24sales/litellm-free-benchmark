@@ -1,5 +1,5 @@
 """A durable run record and one rootless systemd unit per candidate launch."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 import fcntl
 import json
@@ -98,7 +98,7 @@ class Handle:
             raise HTTPException(502, "Cannot stop the candidate service")
 
 
-def launch(plan, project, candidate, log, started, settings, assignment):
+def launch(plan, project, candidate, log, started, settings, assignment, *, checker=None, recheck=None):
     directory = runner.DATA / "oneshots"
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / (log.stem + ".json")
@@ -110,8 +110,11 @@ def launch(plan, project, candidate, log, started, settings, assignment):
     state = dict(unit=unit, run_id=log.stem, candidate=name, container=plan[0], settings=dict(settings, unit=unit),
                  started=started.isoformat(), direct=assignment is None, phase="Preparing",
                  assignment=assignment or dict(loop_id=uuid4().hex, round=1, slot=1))
+    if checker:
+        state["checking"] = True
+        state["judge_model"] = checker["model"]
     # Only the worker reads the private plan. No prompt or bearer in the command line.
-    write(path.with_suffix(".plan"), dict(plan=plan[:5], candidate=candidate,
+    write(path.with_suffix(".plan"), dict(plan=plan[:5], candidate=candidate, checker=checker, recheck=recheck,
           roots={k: project["roots"][k] for k in ("workspace", "git")},
           ephemeral=runner.session_mode(project) == "ephemeral", podman=runner.PODMAN))
     write(path, state)
@@ -121,13 +124,15 @@ def launch(plan, project, candidate, log, started, settings, assignment):
         "systemd-run", "--user", "--collect", "--no-block", "--quiet", "--service-type=oneshot",
         "--unit", unit, "--working-directory", str(runner.ROOT),
         "-p", "TimeoutStartSec=infinity", "-p", "UMask=0077", "-p", "RuntimeDirectory=" + runtime,
-        "-p", "RuntimeDirectoryMode=0700", "-p", "StandardOutput=append:" + str(log),
+        "-p", "RuntimeDirectoryMode=0700", "-p", "StandardOutput=null" if checker else "StandardOutput=append:" + str(log),
         "-p", "StandardError=inherit", "--setenv=ORCHESTRATOR_DATA=" + str(runner.DATA),
         "--setenv=ORCHESTRATOR_PROJECTS=" + str(runner.PROJECTS),
         "--setenv=BENCHMARK_AUDIT_DIR=" + str(audit.ROOT),
         "-p", f"ExecStopPost={sys.executable} -m app.oneshot finalize {log.stem}",
         "--", sys.executable, "-m", "app.oneshot", "run", log.stem,
     ]
+    if checker:
+        command[1:1] = ["-p", "EnvironmentFile=-" + str(runner.DATA.resolve() / "checker.env")]
     try:
         subprocess.run(command, check=True, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
@@ -164,6 +169,7 @@ def run(path):
         row.update(fields)
         write(path, row)
 
+    stack = ExitStack()
     try:
         payload = path.with_suffix(".plan")
         spec = json.loads(payload.read_bytes())
@@ -172,11 +178,29 @@ def run(path):
         name = settings["project"]
         project = dict(name=name, roots=spec["roots"])
         workspace = runner.child(spec["roots"]["workspace"], item["workspace"])
+        if spec.get("checker"):
+            from . import checker, checker_store
+            store = stack.enter_context(checker_store.locked(checker_store.directory(name, item["name"])))
         with git_lock():
             repo = results.private_repo(project)
         before = results.inventory(workspace)
-        update(phase={"hermes": "Running Hermes", "vibe": "Running Vibe"}.get(settings["platform"], "Running Pi"))
-        code = candidate_job.execute(spec["podman"], spec["plan"], spec["ephemeral"], run_id)
+        phase = {"hermes": "Running Hermes", "vibe": "Running Vibe"}.get(settings["platform"], "Running Pi")
+        update(phase="Checking delivery" if spec.get("recheck") else phase)
+        if spec.get("checker"):
+            verdict, delivery = checker.execute(store, spec, workspace, row, update)
+            audit.record(run_id, "checker", "Checker decision", verdict["status"], checker=verdict)
+            update(checker=verdict)
+            if verdict["status"] != "accepted":
+                update(detail=verdict["reason"], result_code=1)
+                return 1
+            if delivery["scene"]:
+                from .gallery_publish import publish_pass
+                source = workspace / delivery["scene"]
+                publish_pass(name + "/" + item["name"], settings["stage"], settings["model"], source,
+                             {v: source.with_name(f"{source.stem}_{v}.png") for v in delivery["views"]})
+            code = 0
+        else:
+            code = candidate_job.execute(spec["podman"], spec["plan"], spec["ephemeral"], run_id)
         if code:
             reason = runner.model_error(runner.DATA / "logs" / (run_id + ".log"))
             update(detail=reason or f"{row['phase']} exited with code {code}.", result_code=code)
@@ -190,6 +214,8 @@ def run(path):
         target = f"{assignment['loop_id']}-{number:03d}"
         meta = dict(project=name, candidate=item["name"], model=settings["model"], stage=settings["stage"],
                     started=row["started"], finished=audit.now(), round=number)
+        if "checker" in row:
+            meta["checker"] = row["checker"]
         last = 0
         def progress(done, total):
             nonlocal last
@@ -204,7 +230,8 @@ def run(path):
             sha = results.publish_snapshot(repo, directory)
             audit.record(run_id, "publication", "Private Git commit " + sha[:12], "published",
                          commit=sha, output=str(directory), file_count=count)
-            update(entry=dict(candidate=item["name"], round=number, files=count, commit=sha, path=str(directory)),
+            update(entry=dict(candidate=item["name"], round=number, files=count, commit=sha, path=str(directory),
+                              **({"checker": row["checker"]} if "checker" in row else {})),
                    result_code=0)
         return 0
     except candidate_job.DeliveryError as exc:
@@ -212,9 +239,18 @@ def run(path):
         return 1
     except Exception as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else f"{row['phase']} failed ({type(exc).__name__})."
+        if row.get("checker", {}).get("status") == "accepted":
+            # Never recast an accepted decision as a rejected build on a Git outage.
+            update(publication_error=detail, result_code=0)
+            audit.record(run_id, "publication", "Accepted output could not be published", "failed",
+                         publication_error=detail)
+            return 0
         update(detail=detail, result_code=1)
         audit.record(run_id, "phase", row["phase"], "failed", error_type=type(exc).__name__)
         return 1
+
+    finally:
+        stack.close()
 
 
 def finalize(path, reason=None):
@@ -223,6 +259,21 @@ def finalize(path, reason=None):
     if "exit_code" in row:
         return
     path.with_suffix(".plan").unlink(missing_ok=True)
+    if row.get("checking"):
+        from . import checker, checker_store
+        root = checker_store.directory(row["settings"]["project"], row["candidate"])
+        if not row.get("checker"):
+            with checker_store.locked(root):
+                verdict = checker_store.load(root / (row["run_id"] + ".json"))
+            if not verdict:
+                verdict = checker.empty_record(row["run_id"], {"model": row["judge_model"]},
+                                               int(row["settings"]["stage"][5:-4]))
+                verdict["reason"] = row.get("detail") or reason or "Worker interrupted."
+            row["checker"] = verdict
+            audit.record(row["run_id"], "checker", "Checker decision", verdict["status"], checker=verdict)
+        row["result_code"] = int(row["checker"]["status"] != "accepted")
+        if not row["result_code"] and not row.get("entry"):
+            row.setdefault("publication_error", "Accepted before publication was interrupted.")
     code = row.get("result_code", 1)
     if code and not row.get("detail"):
         row["detail"] = reason or "User OneShot interrupted."
@@ -245,8 +296,9 @@ if __name__ == "__main__":
     try:
         candidate_job.blender_clients.stop_hermes(runner.PODMAN, cidfile.parent)
         candidate_job.blender_quadlet.stop(cidfile.parent)
-        if cidfile.is_file():
-            subprocess.run([runner.PODMAN, "rm", "--ignore", "--force", "--cidfile", str(cidfile)],
-                           timeout=75, check=True)
+        for path in (cidfile, cidfile.with_name("checker.cid")):
+            if path.is_file():
+                subprocess.run([runner.PODMAN, "rm", "--ignore", "--force", "--cidfile", str(path)],
+                               timeout=75, check=True)
     finally:
         finalize(record)

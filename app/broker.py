@@ -8,7 +8,7 @@ import socketserver
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from . import map_catalog, audit, blender_clients, loops, runner, plot_setup, project_prompt, gallery, gallery_job
+from . import checker_config, map_catalog, audit, blender_clients, loops, runner, plot_setup, project_prompt, gallery, gallery_job
 from .candidate_runner import validate_access
 from .rpc import MAX_MESSAGE
 
@@ -184,6 +184,8 @@ ACTIONS = {
     "run_audit": run_audit,
     "render_now": gallery_job.render_now, "render_status": gallery_job.status,
     "list_renderings": gallery.list_renderings, "get_rendering": gallery.get_rendering,
+    "checker": checker_config.settings,
+    "recheck": runner.recheck_run,
     "projectPrompt": project_prompt_settings,
     "setCandidateEnabled": set_candidate_enabled,
     "setStagePlan": set_stage_plan, "plotOptions": plot_options, "createPlot": create_plot,

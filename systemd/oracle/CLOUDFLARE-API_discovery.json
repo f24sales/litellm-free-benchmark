@@ -26,6 +26,21 @@
         },
         {
           "method": "GET",
+          "path": "/api/projects/{name}/checker",
+          "requires_auth": true
+        },
+        {
+          "method": "PUT",
+          "path": "/api/projects/{name}/checker",
+          "requires_auth": true
+        },
+        {
+          "method": "POST",
+          "path": "/api/projects/{name}/candidates/{cand}/checker/{run_id}/recheck",
+          "requires_auth": true
+        },
+        {
+          "method": "GET",
           "path": "/api/projects/{name}/plot-options",
           "requires_auth": true
         },

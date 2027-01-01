@@ -186,6 +186,7 @@ class RenderPass:
     review: Path | None = None
     previous: tuple | None = None
     require_delivery: bool = False
+    check: dict | None = None
     existing: frozenset = frozenset()
     load_scene: bool = False
     audit_scene: bool = False
@@ -226,7 +227,7 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
 
 
     def prepare_review(self, args, runtime, project, candidate, relative, *, prepare_previous=False):
-        source = previous_build(project, candidate, relative, self.before)
+        source = self.check["previous"] if self.check else previous_build(project, candidate, relative, self.before)
         if not source:
             print(f"No prior build for {self.plot}; skipping preview.", flush=True)
             return
@@ -273,7 +274,7 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
             source.replace(self.review / source.name)
         # Attribute the review to the source build, never to the incoming agent.
         previous, record = self.previous
-        if previous.is_file():
+        if not self.check and previous.is_file():
             publish_pass(self.owner, record.get("stage"), record.get("model"),
                          self.host_export / previous.name,
                          {v: self.review / (v + ".png") for v in self.views}, review=previous)
@@ -297,6 +298,8 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
             if any(n not in self.existing for n in changed):
                 raise DeliveryError(f"Invalid delivery filename. A new Blender snapshot exists; expected {prefix}YYYY.MM.N_subject.blend (dot before pass number). Export skipped.")
             raise DeliveryError(f"Missing delivery. Expected a new {prefix}*.blend, _build.py and _audit.json. Export skipped.")
+        if self.check and (fresh != [self.check["stem"] + ".blend"] or len(changed) != 1):
+            raise DeliveryError("Expected exactly the reserved delivery.")
         name = max(fresh, key=lambda n: (current[n], n))
         scene = self.host_export / name
         script = scene.with_name(scene.stem + "_build.py")
@@ -324,7 +327,7 @@ with tempfile.NamedTemporaryFile(mode="w", dir="/workspace", prefix=".scene-", s
             name = self.check_delivery()
         print(f"Rendering {self.plot} from {name}", flush=True)
         code = self.blender(podman, container, str(self.export / name))
-        if code == 0:
+        if code == 0 and not self.check:
             source = self.host_export / name
             publish_pass(self.owner, self.stage, self.model, source,
                          {v: source.with_name(f"{source.stem}_{v}.png") for v in self.views})
@@ -365,7 +368,7 @@ def isolate_stage(args, runtime, mounts, stage):
     args[-1:-1] = ["-e", f"BENCHMARK_STAGE={level}"]
 
 
-def prepare_render(args, runtime, owner, argv=None):
+def prepare_render(args, runtime, owner, argv=None, *, check=None):
     # Use the exact stage and candidate mounts frozen for this job, even if the UI
     # changes the project while other candidates are running.
     mounts = {}
@@ -402,16 +405,19 @@ def prepare_render(args, runtime, owner, argv=None):
         model = argv[argv.index("--model") + 1]
     job = RenderPass(safe_id(mounts["/data"].name), export, host_export, snapshots(host_export),
                      views, tasks["after_agent"]["render_export"], owner, stage, model)
-    job.require_delivery = tasks["after_agent"].get("require_delivery", False)
+    job.check = check
+    if check:
+        check["views"] = views
+    job.require_delivery = bool(check) or tasks["after_agent"].get("require_delivery", False)
     if job.require_delivery and host_export.exists():
         job.existing = frozenset(path.name for path in host_export.iterdir())
     if job.require_delivery and argv:
         month = datetime.now(timezone.utc).strftime("%Y.%m")
-        stem = next_delivery_stem(stage, month, job.existing)
+        stem = check["stem"] if check else next_delivery_stem(stage, month, job.existing)
         argv[-1] += (f"\n\nUse this exact delivery stem: {stem}. Write {stem}.blend, "
                      f"{stem}_build.py and {stem}_audit.json in {export}. "
                      "Use those same paths inside your script and audit, and verify all three files before exiting.")
-    if tasks["before_agent"]["render_previous"]:
+    if tasks["before_agent"]["render_previous"] or (check and check["previous"]):
         project, _, candidate = owner.partition("/")
         if project != guide.parent.name:
             raise ValueError("Candidate and instruction projects differ")

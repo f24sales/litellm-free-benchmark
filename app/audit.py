@@ -91,7 +91,7 @@ def page(run_id, offset=None, limit=100):
     worker_failure = None
     for entry in events(path):
         kind = entry["kind"]
-        if kind in ("start", "settings", "prompt", "exit", "publication", "outcome", "capture", "artifacts"):
+        if kind in ("checker", "start", "settings", "prompt", "exit", "publication", "outcome", "capture", "artifacts"):
             summary.update({k: v for k, v in entry.items() if k not in ("at", "action", "status", "kind")})
         if kind == "tool" and entry["status"] == "requested":
             summary["tool_calls"] = summary.get("tool_calls", 0) + 1

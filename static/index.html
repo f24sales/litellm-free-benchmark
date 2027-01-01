@@ -33,6 +33,9 @@
 <button type="button" class="secondary" id="cancel-direct" hidden>Cancel this run</button>
 <section id="past-run" hidden><h3>Run events</h3><pre id="past-events"></pre><a id="past-files" hidden target="_blank" rel="noopener">View saved files ↗</a></section><section id="live-activity" hidden><h3>Live activity</h3>
 <p id="live-latest" role="status"></p><small id="live-age" class="muted"></small><details id="activity-history"><summary>Recent steps</summary><ol id="live-list"></ol></details></section><progress id="progress" max="1" value="0" aria-label="Completed candidate runs" hidden></progress><div class="metrics"><span id="count"></span><span id="elapsed"></span></div>
+<div id="checker-result" hidden><strong id="checker-status"></strong><p id="checker-reason"></p>
+<small id="checker-task"></small><button type="button" class="secondary" id="recheck" hidden>Re-check delivery</button>
+<span id="recheck-message" role="status"></span></div>
 <details id="audit" hidden><summary>Run audit</summary>
 <p id="audit-meta" class="muted"></p>
 <div class="audit-nav"><button type="button" class="secondary" id="audit-prev">Older</button>
@@ -91,6 +94,26 @@
 <button id="save-plan">Save stages</button>
 </div></div>
 </form></dialog>
+<dialog id="checker-dialog" aria-labelledby="checker-title"><form id="checker-form">
+<div class="dialog-heading"><div><small id="checker-project"></small><h2 id="checker-title">Delivery checker</h2></div>
+<button type="button" class="secondary" id="close-checker" aria-label="Close">×</button></div>
+<fieldset id="checker-fields" disabled>
+<label><input id="checker-enabled" type="checkbox" role="switch"> Check builds before publishing</label>
+<p>Choose stages manually. The first building needs a structural check only.</p>
+<div class="checker-grid">
+<label>Vision model<input id="checker-model" maxlength="180" placeholder="LiteLLM model ID"></label>
+<label>Thinking<select id="checker-thinking"><option value="">Model default</option><option>none</option><option>low</option><option>medium</option><option>high</option></select></label>
+<label>Comparisons<select id="checker-rounds"><option value="1">One</option><option value="2">Two · swap A and B</option></select></label>
+<label>Timeout in seconds<input id="checker-timeout_seconds" type="number" min="1" max="3600" required></label>
+<label>Minimum changed blocks<input type="number" min="1" required id="checker-min_changed_blocks"></label>
+<label>Stop after consecutive rejections<input type="number" min="1" required id="checker-max_rejects_in_row"></label>
+</div>
+<h3>Stage criteria</h3><div id="checker-criteria"></div>
+<details><summary>Stage and candidate overrides</summary>
+<label>Stage overrides (JSON)<textarea id="checker-stages" rows="4" spellcheck="false"></textarea></label>
+<label>Candidate overrides (JSON)<textarea id="checker-candidates" rows="4" spellcheck="false"></textarea></label>
+</details><button id="save-checker">Save checker</button>
+</fieldset><p role="alert" id="checker-error"></p></form></dialog>
 <dialog id="project-prompt" aria-labelledby="project-prompt-title"><form id="project-prompt-form">
 <div class="dialog-heading"><div><small id="prompt-project"></small><h2 id="project-prompt-title">Project prompt</h2></div><button type="button" class="secondary" id="close-prompt" aria-label="Close">×</button></div>
 <label for="prompt-text">Instructions sent to each candidate</label>

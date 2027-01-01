@@ -164,3 +164,13 @@ p{margin:.8rem 0 0}p:empty{display:none}.muted,.metrics{color:var(--muted);font-
 @media(max-width:600px) {
   .stage-actions #save-plan { width:100%; }
 }
+
+#checker-dialog { width:min(42rem,92vw); max-height:90dvh; overflow:auto }
+#checker-fields { border:0; padding:0; margin:1rem 0 0; min-width:0 }
+.checker-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:.8rem }
+#checker-fields label { display:block; margin:.4rem 0 }
+#checker-fields :is(input:not([type=checkbox]),select,textarea) { display:block; box-sizing:border-box; width:100%; margin-top:.3rem; padding:.55rem; font:inherit }
+#checker-fields textarea { resize:vertical }
+#checker-result { margin-block:1rem; border-inline-start:3px solid currentColor; padding-inline-start:1rem }
+#checker-result p { margin:.4rem 0 }
+#checker-fields details { margin:1rem 0 }

@@ -221,15 +221,23 @@ def planned_stages(candidate):
 
 
 def public_project(project, taken=None):
+    from . import checker_config
+    policy = checker_config.read(project["name"])[1]
+    stages = sorted(stage_files(project))
+
+    def checked_stages(candidate):
+        selected = [level for level in stages if policy.resolve(candidate["name"], level)["enabled"]]
+        return {"checked_stages": selected} if selected else {}
+
     if taken is None and project.get("maps"):
         taken = map_catalog.claims(configured_projects())
     maps = map_catalog.choices(project, taken) if project.get("maps") else []
     return {"name": project["name"], "display_name": project.get("display_name", project["name"]),
             "maps": maps, "execution": project.get("execution"), "session_mode": session_mode(project),
-            "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": sorted(stage_files(project)), "candidates": [
+            "has_prompt": (PROJECTS / project["name"] / "prompt.txt").is_file(), "stages": stages, "candidates": [
         {key: candidate[key] for key in ("name", "map_id", "plot", "model", "stage", "session_volume", "thinking", "stage_thinking", "stage_model", "stage_platform", "stage_access", "stage_blender_mcp", "default_access", "excluded_stages") if key in candidate} | {
          "enabled": candidate.get("enabled", True),
-         "planned_stages": sorted(planned_stages(candidate)),
+         "planned_stages": sorted(planned_stages(candidate)), **checked_stages(candidate),
          "data_available": area_path(ROOT, project, candidate).is_dir()}
         for candidate in project.get("candidates", [])
     ]}
@@ -381,8 +389,8 @@ def run_candidate(name: str, cand: str, dry_run: bool = False):
     return response
 
 
-def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False, assignment=None):
-    from . import oneshot
+def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False, project_snapshot=None, direct=False, assignment=None, recheck=None, sequence=False, expected_check=None):
+    from . import oneshot, checker_config, checker_store
     safe_id(cand)
     with _lock:
         proj = project_snapshot if project_snapshot is not None else load_project(name)
@@ -395,14 +403,38 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, one render at a time")
         validate_assignment(proj, c)
-        plan = prepare(ROOT, proj, c, scheme=scheme)
+        pending = None if dry_run else checker_store.preflight(name, cand, recheck)
+        policy_file = checker_config.read(name)[1]
+        if recheck:
+            if (not pending or pending["workspace"] != c["workspace"]
+                    or pending["location"] != [c.get("map_id"), c.get("plot")]):
+                raise HTTPException(409, "Pending workspace changed")
+            c = dict(c, stage=int(pending["builder"]["stage"][5:-4]))
+            plan = ["recheck-" + cand, name + "/" + cand, "", [], [], Path(pending["builder"]["stage"])]
+        else:
+            if policy_file.resolve(cand, c.get("stage", 0))["enabled"]:
+                proj = dict(proj, session_mode="ephemeral", remove_container_after_run=True)
+            plan = prepare(ROOT, proj, c, scheme=scheme)
         container, _, _, _, argv, stage = plan
         model = c.get("stage_model", {}).get(stage.stem.removeprefix("stage"), c["model"])
         platform = c.get("stage_platform", {}).get(stage.stem.removeprefix("stage"), "pi")
         remove = proj.get("remove_container_after_run", False)
         if type(remove) is not bool:
             raise HTTPException(409, "remove_container_after_run must be a boolean")
-        durable = oneshot.enabled(proj)
+        policy = policy_file.resolve(cand, stage.stem[5:])
+        checked = policy["enabled"]
+        if project_snapshot is not None and assignment is None and not direct and not dry_run:
+            # A legacy loop collects its own output. A policy edit must never turn
+            # that launch into a second publisher between scheduling and dispatch.
+            expected_check = False
+        if expected_check is not None and checked != expected_check:
+            raise HTTPException(409, "Checker policy changed during dispatch. Select the candidate again.")
+        if recheck and not checked:
+            raise HTTPException(409, "Enable the checker for the pending stage first")
+        if checked and sequence:
+            raise HTTPException(409, "Select a single stage for checked runs")
+        durable = oneshot.enabled(proj) or checked
+        remove = remove or checked
         if dry_run:
             return {"candidate": cand, "container": container, "platform": platform, "model": model,
                     "blender_mcp": c.get("stage_blender_mcp", {}).get(stage.stem[5:], False),
@@ -411,7 +443,7 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         if cand in alive or any(v["container"] == container for v in alive.values()):
             raise HTTPException(409, "This candidate is already running")
         ephemeral = session_mode(proj) == "ephemeral"
-        if not ephemeral and c.get("session_volume"):
+        if not recheck and not ephemeral and c.get("session_volume"):
             initialize_session(ROOT, proj, c, PODMAN)
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"{cand}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
@@ -419,9 +451,15 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
             raise HTTPException(409, "Wait one second before restarting this candidate")
         started_at = datetime.now(timezone.utc)
         selected = launch_settings(name, c, stage.stem[5:])
+        if recheck:
+            selected = pending["builder"].copy()
+            model, platform = selected["model"], selected["platform"]
+            stage_source = checker_store.directory(name, cand) / "pending" / recheck / "stage.txt"
+        else:
+            stage_source = stage
         audit.record(logpath.stem, "start", "Run started", "started", at=started_at.isoformat(),
                      started=started_at.isoformat(), direct=direct, scheme=scheme, partial=False,
-                     session_mode=session_mode(proj), stage_sha256=hashlib.sha256(stage.read_bytes()).hexdigest(),
+                     session_mode=session_mode(proj), stage_sha256=hashlib.sha256(stage_source.read_bytes()).hexdigest(),
                      **audit_settings(dict(selected, candidate=cand)))
         if not remove:
             audit.record(logpath.stem, "prompt", "Launch arguments fingerprint", "recorded",
@@ -429,7 +467,8 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
         with open(logpath, "ab") as logfile:
             if durable:
                 proc = oneshot.launch(plan, proj, c, logpath, started_at,
-                                      dict(selected, can_cancel_direct=direct), assignment)
+                                      dict(selected, can_cancel_direct=direct), assignment,
+                                      **(dict(checker=policy, recheck=recheck) if checked else {}))
                 selected["unit"] = proc.state["unit"]
             elif remove:
                 proc = launch_disposable(plan, logfile, ephemeral=ephemeral)
@@ -453,7 +492,18 @@ def start_candidate(name: str, cand: str, dry_run: bool = False, *, scheme=False
             "unit": selected.get("unit"), "started": started, "run_id": logpath.stem, "log": logpath.name, "log_url": "/api/logs/" + logpath.name}, proc
 
 
+def recheck_run(name, cand, run_id):
+    if not audit.RUN.fullmatch(run_id):
+        raise HTTPException(400, "Invalid run ID")
+    return start_candidate(name, cand, direct=True, recheck=run_id)[0]
+
+
 def publish(name: str, cand: str):
+    from . import checker_config, checker_store
+    checker_store.preflight(name, cand)
+    item = next((c for c in load_project(name)["candidates"] if c["name"] == cand), {})
+    if checker_config.effective(name, cand, item.get("stage", 0))["enabled"]:
+        raise HTTPException(409, "Checked candidates publish only through the decision worker")
     from .oneshot import git_lock
     with git_lock():
         return _publish(name, cand)
@@ -490,6 +540,9 @@ def render_project(name: str):
         _running.clear(); _running.update(alive)
         if len(alive) >= runtime()["max_containers"]:
             raise HTTPException(409, "max_containers reached, queue busy")
+        from . import checker_config
+        protected = any(checker_config.effective(name, c["name"], c.get("stage", 0))["enabled"]
+                        for c in proj["candidates"])
         workspace = guard_mount(proj, proj["roots"]["workspace"])
         logdir = DATA / "logs"; logdir.mkdir(parents=True, exist_ok=True)
         logpath = logdir / f"render-{name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
@@ -498,7 +551,7 @@ def render_project(name: str):
         cmd = proj.get("render_command", "blender -b --python render.py")
         container = f"render_{name}"
         r = podman(["run", "-d", "--replace", "--name", container,
-                    "-v", f"{workspace}:/workspace:Z",
+                    "-v", f"{workspace}:/workspace:ro" if protected else f"{workspace}:/workspace:Z",
                     proj["image"], "sleep", "infinity"])
         if r.returncode != 0:
             raise HTTPException(502, "Render container failed to start")

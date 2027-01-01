@@ -97,13 +97,15 @@ def main():
     return execute(podman, plan, ephemeral, run_id)
 
 
-def execute(podman, plan, ephemeral, run_id):
+def execute(podman, plan, ephemeral, run_id, *, check=None):
     cidfile = Path(os.environ["RUNTIME_DIRECTORY"]) / "container.id"
     feed = cidfile.with_name("activity.json")
     if ephemeral:
         feed.write_text(json.dumps({"audit": run_id} if run_id else []))
     try:
-        render = prepare_render(plan[3], cidfile.parent, plan[1], plan[4])
+        render = prepare_render(plan[3], cidfile.parent, plan[1], plan[4], **({"check": check} if check else {}))
+        if check and check["stage"] and not (render and render.render_export):
+            raise DeliveryError("Checked buildings require a configured export renderer.")
     except Exception as error:
         audit.record(run_id, "phase", "Prepare renderer", "failed", error_type=type(error).__name__)
         raise
