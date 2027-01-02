@@ -31,6 +31,9 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
     env.chmod(0o600)
     models = tmp_path / "models.json"
     models.write_text('{"providers":{"gateway":{"models":[{"id":"test"}]}}}')
+    pi_settings = tmp_path / "settings.json"
+    pi_settings.write_text('{"httpIdleTimeoutMs":1200000,"retry":{"baseDelayMs":120000}}')
+    mount = f"{pi_settings}:/home/builder/.pi/agent/settings.json:ro"
     oauth = dict(models={"test": "test"}, thinking=["medium"], volume="credentials",
                  sessions="/saved/sessions", config="/profile/config.toml")
     profile = dict(models=str(models), workspace=str(workspace), name="container", options=[],
@@ -43,6 +46,7 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
                    remove_container_after_run=True)
     plan = candidate_runner.prepare(tmp_path, project, candidate)
     args, argv = plan[3:5]
+    assert args.count(mount) == int(agent == "pi")
     assert not any(v.startswith(("demo_plot:", "/saved/sessions:")) for v in args)
     assert "--continue" not in argv and "--resume" not in argv
     assert profile["vibe_session"] not in argv
@@ -50,10 +54,19 @@ def test_fresh_context_with_live_journal_and_review_paths(tmp_path, monkeypatch,
     assert not (runtime / "session").exists()
     assert not any(v.startswith("demo_plot_vibe:") for v in args)
     persistent = candidate_runner.prepare(tmp_path, {**project, "session_mode": "persistent"}, candidate)
+    assert persistent[3].count(mount) == int(agent == "pi")
     assert "demo_plot:/home/builder/.pi:nocopy" in persistent[3]
     assert not any("benchmark-session" in value for value in persistent[3] + persistent[4])
     if agent == "pi":
         assert "--continue" in persistent[4]
+        replacement = tmp_path / "updated.json"
+        replacement.write_text(pi_settings.read_text())
+        replacement.replace(pi_settings)
+        renewed = candidate_runner.prepare(tmp_path, {**project, "session_mode": "persistent"}, candidate)
+        assert renewed[2] != persistent[2]
+        profile["options"] = ["-v", mount]
+        (settings / "podman.json").write_text(json.dumps({"plot": profile}))
+        assert candidate_runner.prepare(tmp_path, project, candidate)[3].count(mount) == 1
     else:
         assert profile["vibe_session"] in persistent[4]
         if access == "mistral_oauth":
@@ -166,6 +179,7 @@ def test_separate_pi_access_is_scoped_to_the_selected_stage(tmp_path):
     env.write_text("PI_PROVIDER_ALIAS=base")
     env.chmod(0o600)
     (base / "models.json").write_text('{"providers":{"base":{"models":[{"id":"solar"}]}}}')
+    (base / "settings.json").write_text('{"defaultProvider":"base"}')
     (profile / "settings.json").write_text('{"defaultProvider":"isolated","defaultModel":"model-a"}')
     (profile / "models.json").write_text('{"providers":{"isolated":{"models":[{"id":"model-a"}]}}}')
     (profile / "access.json").write_text('{"pi":{"litellm_api":{"label":"Isolated","thinking":["high"]}}}')

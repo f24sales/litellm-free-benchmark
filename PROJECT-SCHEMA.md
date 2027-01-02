@@ -193,6 +193,11 @@ Projects without reusable templates can use an existing candidate profile.
 They retain the default model and access behavior. A registered Pi profile
 ID can also be used as `profile`. Stage-specific overrides take precedence.
 
+For Pi API runs, the runner mounts the selected profile's `settings.json`
+beside `models.json` read-only when present. This includes the default profile
+and ephemeral runs. Changing the settings file applies to the next container
+without retaining a previous session.
+
 ## Maps and plot ownership
 
 The private repository is organized by project and by reusable map.

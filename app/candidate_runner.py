@@ -349,6 +349,24 @@ def prepare(root, project, candidate, *, scheme=False):
     if profile.get("catalog_mount", model_mount) != model_mount:
         raise HTTPException(409, "Pi catalog mount differs from the installed model file")
     args.extend(["-v", model_mount])
+    # The default API profile may only supply models.json in podman.json.
+    # Keep settings independent of the session volume, including ephemeral runs.
+    settings_bind = None
+    if platform == "pi" and not native:
+        target = f"{PI_HOME}/agent/settings.json"
+        mounts = [value for flag, value in zip(args, args[1:])
+                  if flag == "-v" and value.split(":")[1:2] == [target]]
+        settings = catalog.with_name("settings.json")
+        if settings.is_symlink():
+            raise HTTPException(409, "Pi settings must be a regular file")
+        if settings.is_file():
+            mount = f"{settings}:{target}:ro"
+            if not mounts:
+                args.extend(["-v", mount])
+            elif mounts != [mount]:
+                raise HTTPException(409, "Pi settings mount differs from the selected profile")
+            metadata = settings.stat()
+            settings_bind = (metadata.st_dev, metadata.st_ino)
     image = project["image"]
     if platform == "vibe":
         image = profile.get("vibe_image")
@@ -399,7 +417,7 @@ def prepare(root, project, candidate, *, scheme=False):
     owner = project["name"] + "/" + name
     # Podman captures the inode of a single-file bind when creating the container.
     stat = catalog.stat()
-    digest = hashlib.sha256(json.dumps([args, instruction_files, stat.st_dev, stat.st_ino, stage.stat().st_ino,
+    digest = hashlib.sha256(json.dumps([args, instruction_files, stat.st_dev, stat.st_ino, settings_bind, stage.stat().st_ino,
                                      helper.stat().st_ino if helper.is_file() else None]).encode()
                             + env.read_bytes()).hexdigest()
     if ephemeral:
